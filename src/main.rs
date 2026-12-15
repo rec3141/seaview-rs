@@ -3,6 +3,7 @@ mod chrome;
 mod grid;
 #[cfg(target_os = "macos")]
 mod mac;
+mod organize;
 mod plots;
 mod settings;
 
@@ -19,7 +20,7 @@ fn main() {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    if args.len() > 1
+    if (args.len() > 1 && !args[0].is_file())
         || args
             .first()
             .is_some_and(|s| s.to_string_lossy().starts_with('-'))
@@ -57,15 +58,12 @@ fn run() -> Result<()> {
             .with_icon(icon),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    let _finder = mac::register();
     eframe::run_native(
         "SeaView",
         options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::App::new(
-                &cc.egui_ctx,
-                args.into_iter().next(),
-            )))
-        }),
+        Box::new(move |cc| Ok(Box::new(app::Workspace::new(&cc.egui_ctx, args)))),
     )
     .map_err(|e| e.to_string())
 }

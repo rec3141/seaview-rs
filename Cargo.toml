@@ -1,6 +1,6 @@
 [package]
 name = "seaview"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -17,6 +17,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.17", default-features = false }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features=false, features=["std","NSAppleEventDescriptor","NSAppleEventManager","NSURL","NSString"] }
 
 [profile.release]
 strip = true

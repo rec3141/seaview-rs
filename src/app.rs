@@ -22,6 +22,15 @@ pub use crate::settings::Colors;
 use crate::settings::{Preferences, Section, SettingsDialog};
 #[derive(Clone, Copy)]
 pub enum Action {
+    Organize,
+    Append,
+    Reverse,
+    Complement,
+    ReverseComplement,
+    ToDna,
+    ToRna,
+    Ungap,
+    CloseTab,
     Settings(Section),
     Reference,
     SelectAll,
@@ -64,7 +73,9 @@ struct Snapshot {
     dirty: bool,
 }
 enum Dialog {
-    Settings(SettingsDialog),
+    Organize(crate::organize::Editor),
+    Append,
+    Settings(Box<SettingsDialog>),
     Document,
     New,
     Edit,
@@ -83,6 +94,7 @@ pub struct App {
     pub row: usize,
     pub col: usize,
     pub selection: Vec<usize>,
+    pub mask: Vec<usize>,
     pub range: Option<(usize, usize)>,
     pub name: String,
     pub dirty: bool,
@@ -109,13 +121,14 @@ pub struct App {
     draft_name: String,
     draft_data: String,
     draft_note: String,
-    allow_close: bool,
+
     saved: Option<PathBuf>,
     saved_tree: Option<PathBuf>,
     source: Option<PathBuf>,
     anchor: usize,
-    #[cfg(target_os = "macos")]
-    menu: crate::mac::MenuBar,
+    pending: Vec<PathBuf>,
+    created: Option<Alignment>,
+    close_tab: bool,
 }
 
 fn find_motif(seq: &[u8], start: usize, query: &str, skip_gaps: bool) -> Option<usize> {
@@ -158,6 +171,7 @@ impl App {
             col: 9,
             selection: vec![0],
             range: None,
+            mask: vec![],
             name: "example.nxs".into(),
             dirty: false,
             tab: Tab::Alignment,
@@ -183,13 +197,14 @@ impl App {
             draft_name: String::new(),
             draft_note: String::new(),
             draft_data: String::new(),
-            allow_close: false,
+
             saved: None,
             saved_tree: None,
             source: None,
             anchor: 0,
-            #[cfg(target_os = "macos")]
-            menu: crate::mac::MenuBar::new(ctx),
+            pending: vec![],
+            created: None,
+            close_tab: false,
         };
         if let Err(e) = loaded {
             app.message(format!("Using default settings — {e}"), true);
@@ -220,7 +235,10 @@ impl App {
         }
         rfd::MessageDialog::new()
             .set_title("Leave this document?")
-            .set_description("Unsaved changes and pending results will be discarded.")
+            .set_description(format!(
+                "Unsaved changes and pending results in {} will be discarded.",
+                self.name
+            ))
             .set_buttons(rfd::MessageButtons::OkCancel)
             .show()
             == rfd::MessageDialogResult::Ok
@@ -289,6 +307,7 @@ impl App {
         self.dirty = dirty;
         self.anchor = self.row;
         self.range = None;
+        self.mask.clear();
         self.tree = None;
         self.saved_tree = None;
         self.tree_dirty = false;
@@ -318,7 +337,7 @@ impl App {
             .show()
             == rfd::MessageDialogResult::Ok
     }
-    fn change(&mut self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+    pub fn change(&mut self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         if !self.discard_tree() {
             return Err("Edit canceled".into());
         }
@@ -330,6 +349,7 @@ impl App {
             self.selection = prev.selection;
             return Err(e);
         }
+        self.a.meta.resize(self.a.width());
         if self.a == prev.a {
             self.col = self.col.min(self.sites.len() - 1);
             self.reveal = true;
@@ -401,22 +421,21 @@ impl App {
         }
         self.row = i;
     }
-    fn subset(&self) -> Alignment {
-        let mut rows: Vec<Row> = self
-            .selection
-            .iter()
-            .map(|&i| self.a.rows[i].clone())
-            .collect();
+    pub fn marked(&self) -> Vec<usize> {
         if let Some((lo, hi)) = self.range {
-            for row in &mut rows {
-                row.seq.resize(hi + 1, b'-');
-                row.seq.drain(..lo);
-            }
+            (lo..=hi).collect()
+        } else {
+            self.mask.clone()
         }
-        Alignment {
-            rows,
-            protein: self.a.protein,
-        }
+    }
+    fn subset(&self) -> Alignment {
+        self.a.select_data(&self.selection, &self.marked())
+    }
+    fn insert_row(&mut self, r: Row) {
+        let mut order: Vec<_> = (0..self.a.rows.len()).map(Some).collect();
+        order.insert(self.row, None);
+        seaview::metadata::remap(&mut self.a.meta.groups, &order);
+        self.a.rows.insert(self.row, r);
     }
     pub fn search(&mut self) {
         let q = self.query.trim().to_ascii_uppercase();
@@ -500,7 +519,7 @@ impl App {
                 path.exists() && src.canonicalize().ok() == path.canonicalize().ok()
             });
             if original {
-                let warning = "Exports omit unsupported metadata, extra blocks and compression. Save a separate copy to preserve the original.";
+                let warning = "Saving replaces the source. Compression and format-specific metadata may be lost.";
                 let answer = rfd::MessageDialog::new()
                     .set_title("Replace original?")
                     .set_description(warning)
@@ -523,6 +542,19 @@ impl App {
             } else {
                 &self.a
             };
+            if ((!matches!(fmt, Format::Nexus | Format::Mase) && data.meta != Default::default())
+                || (fmt != Format::Nexus && !data.meta.extra.is_empty()))
+                && rfd::MessageDialog::new()
+                    .set_title("Export without metadata?")
+                    .set_description(
+                        "Some document data requires NEXUS. Save a separate copy to keep it.",
+                    )
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show()
+                    != rfd::MessageDialogResult::Ok
+            {
+                return Ok(());
+            }
             if matches!(fmt, Format::Msf | Format::Clustal | Format::Phylip)
                 && data.rows.iter().any(|r| !r.note.is_empty())
                 && rfd::MessageDialog::new()
@@ -618,7 +650,11 @@ impl App {
     }
     fn act(&mut self, ctx: &Context, action: Action) -> Result<()> {
         use Action::*;
-        if self.busy() && !matches!(action, Quit) {
+        if matches!(action, CloseTab) {
+            self.close_tab = true;
+            return Ok(());
+        }
+        if self.busy() && !matches!(action, Quit | Open) {
             return Ok(());
         }
         if self.standalone
@@ -652,19 +688,16 @@ impl App {
         }
         match action {
             Settings(section) => {
-                self.dialog = Some(Dialog::Settings(SettingsDialog::new(
+                self.dialog = Some(Dialog::Settings(Box::new(SettingsDialog::new(
                     self.prefs,
                     section,
                     &self.a,
                     &self.selection,
                     self.col,
-                )))
+                ))))
             }
             Quit => {
-                if self.confirm() {
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
+                ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             Help => self.dialog = Some(Dialog::Help),
             NewDocument => {
@@ -677,8 +710,8 @@ impl App {
                 if let Some(dir) = self.source.as_ref().and_then(|p| p.parent()) {
                     dialog = dialog.set_directory(dir);
                 }
-                if let Some(p) = dialog.pick_file() {
-                    self.load(&p)?;
+                if let Some(p) = dialog.pick_files() {
+                    self.pending.extend(p);
                 }
             }
             Example => {
@@ -714,6 +747,12 @@ impl App {
                 }
             }
             _ if self.tab != Tab::Alignment => (),
+            Organize => self.dialog = Some(Dialog::Organize(crate::organize::Editor::new(self))),
+            Append => {
+                self.error = false;
+                self.draft_data.clear();
+                self.dialog = Some(Dialog::Append)
+            }
             Reference => {
                 if self.reference.take().is_some() {
                     self.message("Reference view off", false);
@@ -763,13 +802,13 @@ impl App {
                         let mut row = s.a.rows[i].clone();
                         row.name = s.a.unique_name(&format!("D_{}", row.name));
                         s.row = i + 1;
-                        s.a.rows.insert(s.row, row);
+                        s.insert_row(row);
                         s.selection = vec![s.row];
                     }
                     AddConsensus => {
                         let row = s.a.consensus_row(&s.selection, s.prefs.consensus);
                         s.row = s.selection.iter().max().unwrap() + 1;
-                        s.a.rows.insert(s.row, row);
+                        s.insert_row(row);
                         s.selection = vec![s.row];
                     }
                     Gap => {
@@ -793,19 +832,29 @@ impl App {
                     Trim => s.a.strip_empty()?,
                     ToggleKind => s.a.protein = !s.a.protein,
                     DeleteRange => {
-                        let (lo, hi) = s.range.ok_or("Drag across the ruler to mark sites")?;
-                        if hi - lo + 1 == s.sites.len() {
-                            return Err("Keep at least one column".into());
+                        let v = s.marked();
+                        if v.is_empty() || v.len() == s.sites.len() {
+                            return Err("Mark some but not all columns".into());
                         }
-                        for row in &mut s.a.rows {
-                            if row.seq.len() > lo {
-                                row.seq.drain(lo..(hi + 1).min(row.seq.len()));
-                                if row.seq.is_empty() {
-                                    row.seq.push(b'-');
-                                }
+                        let keep: Vec<_> = (0..s.sites.len())
+                            .filter(|j| v.binary_search(j).is_err())
+                            .map(Some)
+                            .collect();
+                        s.a.meta.columns(&keep);
+                        for r in &mut s.a.rows {
+                            let mut k = 0;
+                            r.seq.retain(|_| {
+                                k += 1;
+                                v.binary_search(&(k - 1)).is_err()
+                            });
+                            if r.seq.is_empty() {
+                                r.seq.push(b'-')
                             }
                         }
-                        s.col = lo;
+                        s.col = v[0];
+                    }
+                    Reverse | Complement | ReverseComplement | ToRna | ToDna | Ungap => {
+                        crate::organize::transform(s, action)?
                     }
                     Translate => {
                         s.a = s.a.translated(0)?;
@@ -817,6 +866,9 @@ impl App {
                         } else {
                             (i + 1).min(s.a.rows.len() - 1)
                         };
+                        let mut order: Vec<_> = (0..s.a.rows.len()).map(Some).collect();
+                        order.swap(i, to);
+                        seaview::metadata::remap(&mut s.a.meta.groups, &order);
                         s.a.rows.swap(i, to);
                         s.row = to;
                         s.selection = vec![to];
@@ -826,6 +878,13 @@ impl App {
                             return Err("Keep at least one sequence".into());
                         }
                         s.selection.sort_unstable();
+                        seaview::metadata::remap(
+                            &mut s.a.meta.groups,
+                            &(0..s.a.rows.len())
+                                .filter(|x| s.selection.binary_search(x).is_err())
+                                .map(Some)
+                                .collect::<Vec<_>>(),
+                        );
                         for &idx in s.selection.iter().rev() {
                             s.a.rows.remove(idx);
                         }
@@ -864,6 +923,7 @@ impl App {
                         Key::R if !typing => Some(Reference),
                         Key::D if !typing => Some(Duplicate),
                         Key::Q => Some(Quit),
+                        Key::W => Some(CloseTab),
                         Key::O => Some(Open),
                         Key::N => Some(NewDocument),
                         Key::S => Some(if m.shift { SaveAs } else { Save }),
@@ -895,6 +955,7 @@ impl App {
                             }
                             self.overwrite = false;
                             self.range = None;
+                            self.mask.clear();
                             self.selection = vec![self.row];
                         }
                         _ => continue,
@@ -912,6 +973,14 @@ impl App {
         }
     }
     fn modal(&mut self, ctx: &Context) {
+        if matches!(self.dialog, Some(Dialog::Organize(_)))
+            && let Some(Dialog::Organize(mut editor)) = self.dialog.take()
+        {
+            if !crate::organize::show(ctx, self, &mut editor) {
+                self.dialog = Some(Dialog::Organize(editor))
+            }
+            return;
+        }
         if let Some(Dialog::Settings(dialog)) = &mut self.dialog {
             if let Some(choice) = dialog.show(ctx) {
                 self.dialog = None;
@@ -930,7 +999,8 @@ impl App {
         }
         let Some(d) = &self.dialog else { return };
         let new = matches!(d, Dialog::New);
-        let document = matches!(d, Dialog::Document);
+        let append = matches!(d, Dialog::Append);
+        let document = matches!(d, Dialog::Document) || append;
         let mut apply = false;
         let mut close = false;
         let frame = Frame::popup(&ctx.style())
@@ -961,12 +1031,16 @@ impl App {
                         ui.label(desc);
                     });
                 }
-                ui.label("Keep your source file. Extra NEXUS and MASE blocks are omitted.");
+                ui.label("Use Data to manage site sets, groups and annotation tracks.");
                 close = ui.button("Done").clicked();
                 return;
             }
             if document {
-                ui.heading("New alignment");
+                ui.heading(if append {
+                    "Append sequences"
+                } else {
+                    "New alignment"
+                });
                 ui.label("Paste FASTA or another supported alignment format.");
             } else {
                 ui.heading(if new { "Add sequence" } else { "Edit sequence" });
@@ -990,7 +1064,13 @@ impl App {
             ui.with_layout(
                 Layout::right_to_left(eframe::egui::Align::Center).with_main_wrap(true),
                 |ui| {
-                    let label = if document { "Create" } else { "Apply" };
+                    let label = if append {
+                        "Append"
+                    } else if document {
+                        "Create"
+                    } else {
+                        "Apply"
+                    };
                     let button = Button::new(RichText::new(label).color(Color32::WHITE))
                         .fill(Color32::from_rgb(16, 108, 234));
                     apply = ui.add(button).clicked();
@@ -1000,14 +1080,24 @@ impl App {
         });
         if apply && document {
             match formats::parse_with_headers(&self.draft_data, self.prefs.full_header) {
-                Ok((a, _)) if self.confirm() => {
-                    self.document(a, "Untitled".into());
-                    self.dirty = true;
-                    self.message("New alignment", false);
-                    close = true;
+                Ok((a, _)) if append => match self.change(|s| {
+                    s.selection.clear();
+                    for mut r in a.rows {
+                        r.name = s.a.unique_name(&r.name);
+                        s.selection.push(s.a.rows.len());
+                        s.a.rows.push(r)
+                    }
+                    s.row = s.selection[0];
+                    Ok(())
+                }) {
+                    Ok(()) => close = true,
+                    Err(e) => self.message(e, true),
+                },
+                Ok((a, _)) => {
+                    self.created = Some(a);
+                    close = true
                 }
                 Err(e) => self.message(e, true),
-                _ => (),
             }
         } else if apply {
             let result = self.change(|s| {
@@ -1029,6 +1119,17 @@ impl App {
                     s.row = s.a.rows.len();
                     s.a.rows.push(r);
                 } else {
+                    let old = &s.a.rows[s.row].name;
+                    if old != &r.name {
+                        let rename =
+                            std::collections::BTreeMap::from([(old.clone(), r.name.clone())]);
+                        for (_, raw) in &mut s.a.meta.trees {
+                            if let Ok(mut t) = tree::parse(raw) {
+                                t.rename_leaves(&rename);
+                                *raw = t.newick().trim().into()
+                            }
+                        }
+                    }
                     s.a.rows[s.row] = r;
                 }
                 s.selection = vec![s.row];
@@ -1044,26 +1145,17 @@ impl App {
         }
     }
 }
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            if self.confirm() {
-                self.allow_close = true;
-            } else {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            }
-        }
-        self.poll(ctx);
-        #[cfg(target_os = "macos")]
-        let menu_action = self.menu.action();
+impl App {
+    fn draw(&mut self, ctx: &Context, menu_action: Option<Action>) {
         if self.dialog.is_none() {
-            if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
-                && let Err(e) = self.load(&p)
-            {
-                self.message(e, true);
-            }
+            self.pending.extend(ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            }));
             self.keyboard(ctx);
-            #[cfg(target_os = "macos")]
             if let Some(a) = menu_action
                 && !(ctx.wants_keyboard_input() && matches!(a, Action::Undo | Action::Redo))
             {
@@ -1081,6 +1173,154 @@ impl eframe::App for App {
     }
 }
 
+pub struct Workspace {
+    tabs: Vec<App>,
+    active: usize,
+    closing: bool,
+    #[cfg(target_os = "macos")]
+    menu: crate::mac::MenuBar,
+}
+impl Workspace {
+    pub fn new(ctx: &Context, paths: Vec<PathBuf>) -> Self {
+        let mut ws = Self {
+            tabs: vec![App::new(ctx, None)],
+            active: 0,
+            closing: false,
+            #[cfg(target_os = "macos")]
+            menu: crate::mac::MenuBar::new(ctx),
+        };
+        for p in paths {
+            ws.open(ctx, p)
+        }
+        ws
+    }
+    fn open(&mut self, ctx: &Context, path: PathBuf) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|a| a.source.as_ref() == Some(&path))
+        {
+            self.active = i;
+            return;
+        }
+        let mut doc = App::new(ctx, None);
+        doc.prefs = self.tabs[self.active].prefs;
+        doc.prefs.theme.apply(ctx);
+        match doc.load(&path) {
+            Err(e) => self.tabs[self.active].message(e, true),
+            Ok(()) => {
+                let first = &self.tabs[0];
+                if self.tabs.len() == 1
+                    && first.name == "example.nxs"
+                    && first.source.is_none()
+                    && !first.dirty
+                    && !first.tree_dirty
+                    && !first.busy()
+                    && first.undo.is_empty()
+                    && first.redo.is_empty()
+                {
+                    self.tabs[0] = doc
+                } else {
+                    self.active = self.tabs.len();
+                    self.tabs.push(doc)
+                }
+            }
+        }
+    }
+}
+impl eframe::App for Workspace {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            self.closing = self.tabs.iter().all(App::confirm);
+            if !self.closing {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose)
+            }
+        }
+        for doc in &mut self.tabs {
+            doc.poll(ctx)
+        }
+        let mut close = None;
+        if self.tabs.len() > 1 {
+            TopBottomPanel::top("documents").show(ctx, |ui| {
+                ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, a) in self.tabs.iter().enumerate() {
+                            if ui
+                                .selectable_label(
+                                    i == self.active,
+                                    format!(
+                                        "{}{}",
+                                        if a.dirty || a.tree_dirty { "• " } else { "" },
+                                        a.name
+                                    ),
+                                )
+                                .on_hover_text(
+                                    a.source
+                                        .as_deref()
+                                        .unwrap_or(Path::new(&a.name))
+                                        .display()
+                                        .to_string(),
+                                )
+                                .clicked()
+                            {
+                                self.active = i
+                            }
+                            if ui.small_button("×").clicked() {
+                                close = Some(i)
+                            }
+                            ui.separator();
+                        }
+                    });
+                });
+            });
+        }
+        #[cfg(target_os = "macos")]
+        let action = self.menu.action();
+        #[cfg(not(target_os = "macos"))]
+        let action = None;
+        let a = &mut self.tabs[self.active];
+        a.draw(ctx, action);
+        if std::mem::take(&mut a.close_tab) {
+            close = Some(self.active)
+        }
+        let created = a.created.take();
+        #[cfg(target_os = "macos")]
+        if a.dialog.is_none() {
+            a.pending.extend(crate::mac::files())
+        }
+        let paths = std::mem::take(&mut a.pending);
+        let prefs = a.prefs;
+        for doc in &mut self.tabs {
+            if doc.prefs.consensus != prefs.consensus {
+                doc.sites = doc.a.sites_with(prefs.consensus)
+            }
+            doc.prefs = prefs;
+        }
+        if let Some(i) = close {
+            if self.tabs.len() == 1 {
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            } else if self.tabs[i].confirm() {
+                self.tabs.remove(i);
+                if self.active > i || self.active == self.tabs.len() {
+                    self.active -= 1
+                }
+            }
+        }
+        if let Some(data) = created {
+            let mut doc = App::new(ctx, None);
+            doc.prefs = prefs;
+            prefs.theme.apply(ctx);
+            doc.document(data, "Untitled".into());
+            doc.dirty = true;
+            self.active = self.tabs.len();
+            self.tabs.push(doc);
+        }
+        for p in paths {
+            self.open(ctx, p);
+            ctx.request_repaint()
+        }
+    }
+}
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
@@ -1184,6 +1424,21 @@ mod tests {
         app.col = 6;
         app.act(&ctx, Action::Replace(b'T')).unwrap();
         assert_eq!(app.col, 6);
+    }
+    #[test]
+    fn independent_tabs_and_groups() {
+        let ctx = Context::default();
+        let mut ws = Workspace::new(&ctx, vec![]);
+        let doc = &mut ws.tabs[0];
+        doc.a.meta.groups.insert("group".into(), vec![1, 2]);
+        doc.act(&ctx, Action::Duplicate).unwrap();
+        assert_eq!(doc.a.meta.groups["group"], [2, 3]);
+        ws.open(&ctx, "examples/example.nxs".into());
+        assert_eq!(ws.tabs.len(), 2);
+        assert!(!ws.tabs[1].dirty);
+        assert!(ws.tabs[0].dirty);
+        ws.tabs[0].act(&ctx, Action::Undo).unwrap();
+        assert_eq!(ws.tabs[0].a.meta.groups["group"], [1, 2]);
     }
     #[test]
     fn invalid_load_does_not_replace_document() {

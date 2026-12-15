@@ -46,6 +46,7 @@ pub fn parse(input: &str) -> Result<(Alignment, Format)> {
     parse_with_headers(input, false)
 }
 pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, Format)> {
+    let raw = input;
     let input = input.trim_start_matches('\u{feff}').trim();
     let first = input.lines().next().unwrap_or("").to_ascii_uppercase();
     let (rows, kind, fmt) = if first.starts_with('>') {
@@ -83,7 +84,7 @@ pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, 
                 comments.push(c.trim());
             } else if !comments.is_empty() {
                 let mut r = Row::new(line);
-                r.note = comments.join(" ");
+                r.note = comments.join("\n");
                 comments.clear();
                 rows.push(r);
             } else {
@@ -133,7 +134,16 @@ pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, 
             Format::Phylip,
         )
     };
-    Ok((Alignment::from_rows(rows, kind)?, fmt))
+    let mut a = Alignment::from_rows(rows, kind)?;
+    if matches!(fmt, Format::Nexus | Format::Mase) {
+        if fmt == Format::Nexus {
+            crate::metadata::read_nexus(input, &mut a)
+        } else {
+            crate::metadata::read_mase(input, &mut a)?
+        }
+        a.source.0 = Some((fmt, raw.into()));
+    }
+    Ok((a, fmt))
 }
 
 fn blocks<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Vec<Row>> {
@@ -288,17 +298,6 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
                     .collect();
                 rows = matrix(&lines, n, w, interleave, false)?;
             }
-            Some("TEXT") => {
-                if let Some(i) = value("TAXON")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .and_then(|i| i.checked_sub(1))
-                    && let Some(row) = rows.get_mut(i)
-                    && let Some((_, rest)) = cmd.split_once('\'')
-                    && let Some((note, _)) = rest.rsplit_once('\'')
-                {
-                    row.note = note.trim().replace("''", "'");
-                }
-            }
             _ => (),
         }
     }
@@ -318,6 +317,12 @@ pub fn encode(a: &Alignment, fmt: Format) -> Result<String> {
 }
 pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Result<String> {
     use Format::*;
+    if let Some((f, raw)) = &a.source.0
+        && *f == fmt
+        && parse(raw).is_ok_and(|(original, _)| original == *a)
+    {
+        return Ok(raw.to_string());
+    }
     let w = a.width();
     let n = a.rows.len();
     let mut out = String::new();
@@ -334,9 +339,16 @@ pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Res
         return Err("Give each sequence a unique name before export".into());
     }
     match fmt {
+        Mase => out.push_str(&a.meta.mase()),
         Nexus => {
             let datatype = if a.protein { "PROTEIN" } else { "DNA" };
-            writeln!(out, "#NEXUS\nBEGIN DATA;\n  DIMENSIONS NTAX={n} NCHAR={w};").unwrap();
+            out.push_str("#NEXUS\n");
+            for (block, raw) in &a.meta.extra {
+                if block.is_empty() {
+                    writeln!(out, "{raw}").unwrap()
+                }
+            }
+            writeln!(out, "BEGIN DATA;\n  DIMENSIONS NTAX={n} NCHAR={w};").unwrap();
             writeln!(out, "  FORMAT DATATYPE={datatype} GAP=- MISSING=?;\nMATRIX").unwrap();
         }
         Phylip => writeln!(out, "{n} {w}").unwrap(),
@@ -389,7 +401,7 @@ pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Res
                 if note.is_empty() { "" } else { " " }
             )
             .unwrap(),
-            Mase => writeln!(out, "; {note}\n{}", r.name).unwrap(),
+            Mase => writeln!(out, "; {}\n{}", r.note.replace('\n', "\n; "), r.name).unwrap(),
             Nexus => {
                 writeln!(out, "  '{}' {}", quote(&r.name), pad(r)).unwrap();
                 continue;
@@ -405,7 +417,13 @@ pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Res
         }
     }
     if fmt == Nexus {
-        out.push_str(";\nEND;\nBEGIN NOTES;\n");
+        out.push_str(";\n");
+        for (block, cmd) in &a.meta.extra {
+            if matches!(block.as_str(), "DATA" | "CHARACTERS") {
+                out.push_str(cmd)
+            }
+        }
+        out.push_str("END;\nBEGIN NOTES;\n");
         for (i, r) in a
             .rows
             .iter()
@@ -415,6 +433,7 @@ pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Res
             writeln!(out, "  TEXT TAXON={} TEXT='{}';", i + 1, quote(&r.note)).unwrap();
         }
         out.push_str("END;\n");
+        out.push_str(&a.meta.nexus());
     }
     Ok(out)
 }

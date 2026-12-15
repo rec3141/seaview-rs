@@ -7,9 +7,15 @@
   <key>CFBundleDisplayName</key><string>SeaView</string>
   <key>CFBundleIdentifier</key><string>org.seaview-rs.editor</string>
   <key>CFBundleIconFile</key><string>SeaView.icns</string>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Sequence alignment or tree</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>CFBundleTypeExtensions</key><array><string>fa</string><string>fas</string><string>fasta</string><string>fna</string><string>faa</string><string>phy</string><string>aln</string><string>nxs</string><string>nexus</string><string>nex</string><string>mase</string><string>mse</string><string>msf</string><string>nwk</string><string>newick</string><string>tre</string><string>tree</string></array>
+  </dict></array>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>

@@ -127,6 +127,9 @@ impl Preferences {
         )
     }
     pub fn default_ext(&self, a: &Alignment) -> &'static str {
+        if a.meta != Default::default() && !matches!(self.format, Format::Mase | Format::Nexus) {
+            return "nxs";
+        }
         let spaces = a.rows.iter().any(|r| r.name.contains(char::is_whitespace));
         if spaces
             && !matches!(self.format, Format::Nexus | Format::Mase)
@@ -185,6 +188,7 @@ impl SettingsDialog {
             sample: Alignment {
                 rows,
                 protein: a.protein,
+                ..Default::default()
             },
             first_site: start + 1,
         }

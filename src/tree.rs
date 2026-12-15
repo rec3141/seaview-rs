@@ -8,6 +8,16 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 impl Node {
+    pub fn rename_leaves(&mut self, names: &std::collections::BTreeMap<String, String>) {
+        if self.children.is_empty()
+            && let Some(new) = names.get(&self.label)
+        {
+            self.label.clone_from(new)
+        }
+        for child in &mut self.children {
+            child.rename_leaves(names)
+        }
+    }
     fn leaf(label: String) -> Self {
         Self {
             label,

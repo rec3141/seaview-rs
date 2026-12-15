@@ -56,7 +56,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
     );
     let cols = a.sites.len();
     let rows = a.a.rows.len();
-    let size = vec2(cw * cols as f32, rh * rows as f32);
+    let size = vec2(cw * cols as f32, rh * (rows + a.a.meta.tracks.len()) as f32);
     let limit = (size - grid.size()).max(Vec2::ZERO);
     let response = ui.allocate_rect(area, Sense::click_and_drag());
     let pointer = response.interact_pointer_pos().or(response.hover_pos());
@@ -115,6 +115,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
             let index = |x: f32| (((x - left + a.scroll.x) / cw) as usize).min(cols - 1);
             let from = index(start.x);
             a.col = index(pt.x);
+            a.mask.clear();
             a.range = if response.dragged() {
                 Some((from.min(a.col), from.max(a.col)))
             } else {
@@ -149,7 +150,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
     for j in first..last {
         let x = x0 + j as f32 * cw;
         let mid = x + cw * 0.5;
-        if a.range.is_some_and(|(lo, hi)| j >= lo && j <= hi) {
+        if a.mask.binary_search(&j).is_ok() || a.range.is_some_and(|(lo, hi)| j >= lo && j <= hi) {
             head.rect_filled(
                 Rect::from_min_size(pos2(x, area.top()), vec2(cw, 79.)),
                 0,
@@ -286,6 +287,28 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
             if i == a.row && j == a.col {
                 selected_rect = Some(rect);
             }
+        }
+    }
+    for (i, (name, text)) in a.a.meta.tracks.iter().enumerate() {
+        let y = y0 + rh * ((rows + i) as f32 + 0.5);
+        if y + rh < top || y - rh > grid.bottom() {
+            continue;
+        }
+        names.text(
+            pos2(area.left() + 15., y),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(13.),
+            p.blue,
+        );
+        for (j, c) in text.chars().enumerate().take(last).skip(first) {
+            cells.text(
+                pos2(x0 + (j as f32 + 0.5) * cw, y),
+                Align2::CENTER_CENTER,
+                c,
+                cell_font.clone(),
+                p.blue,
+            );
         }
     }
     if let Some((lo, hi)) = a.range {

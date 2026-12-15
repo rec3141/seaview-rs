@@ -309,6 +309,7 @@ fn header(ui: &mut Ui, a: &mut App, p: &Palette) {
             ui.menu_button("•••", |ui| {
                 option(ui, a, "New from text…", NewDocument);
                 option(ui, a, "Save", Save);
+                option(ui, a, "Close document", CloseTab);
                 option(ui, a, "Load example", Example);
                 option(ui, a, "Settings…", Settings(Section::Appearance));
                 option(ui, a, "Quick reference", Help);
@@ -378,12 +379,16 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                     option(ui, a, "Insert gap", Gap);
                     option(ui, a, "Remove gap on left", Back);
                     option(ui, a, "Remove all-gap columns", Trim);
-                    if a.range.is_some() {
+                    if a.range.is_some() || !a.mask.is_empty() {
                         option(ui, a, "Delete marked columns", DeleteRange);
                     }
                 });
                 ui.separator();
                 option(ui, a, "Add sequence…", Add);
+                option(ui, a, "Append from text…", Append);
+                ui.menu_button("Transform selected rows", |ui| {
+                    crate::organize::commands(ui, a)
+                });
                 option(ui, a, "Edit current sequence…", Rename);
                 option(ui, a, "Duplicate current sequence", Duplicate);
                 ui.menu_button("Move row", |ui| {
@@ -412,6 +417,9 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 }
             });
             ui.add_enabled_ui(a.reference.is_none(), |ui| {
+                if ui.button("Data…").clicked() {
+                    a.next = Some(Organize)
+                }
                 dropdown(ui, "Align", |ui| {
                     let preferred = a.prefs.aligner;
                     option(
@@ -648,6 +656,9 @@ pub fn show(ctx: &Context, a: &mut App) {
         .frame(frame(p.bg))
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                if !a.mask.is_empty() && ui.button(format!("{} sites ×", a.mask.len())).clicked() {
+                    a.mask.clear()
+                }
                 if a.busy() {
                     ui.spinner();
                 }

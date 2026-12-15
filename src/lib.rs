@@ -2,6 +2,7 @@
 pub mod align;
 pub mod consensus;
 pub mod formats;
+pub mod metadata;
 pub mod tree;
 
 use std::io::Write;
@@ -47,10 +48,13 @@ impl Row {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Alignment {
     pub rows: Vec<Row>,
     pub protein: bool,
+    pub meta: metadata::Metadata,
+    #[doc(hidden)]
+    pub source: metadata::Source,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Site {
@@ -78,7 +82,12 @@ impl Alignment {
             }
             dna * 100 < total * 80
         });
-        Ok(Self { rows, protein })
+        Ok(Self {
+            rows,
+            protein,
+            meta: Default::default(),
+            source: Default::default(),
+        })
     }
     pub fn width(&self) -> usize {
         self.rows.iter().map(|r| r.seq.len()).max().unwrap_or(0)
@@ -87,6 +96,11 @@ impl Alignment {
         self.sites_with(consensus::Consensus::default())
     }
     pub fn insert_gap(&mut self, rows: &[usize], col: usize) {
+        if rows.len() == self.rows.len() && col <= self.width() {
+            let mut map: Vec<_> = (0..self.width()).map(Some).collect();
+            map.insert(col, None);
+            self.meta.columns(&map);
+        }
         for &i in rows {
             let s = &mut self.rows[i].seq;
             if col > s.len() {
@@ -103,6 +117,14 @@ impl Alignment {
         {
             return Err("Backspace needs a gap to the left in every selected row".into());
         }
+        if rows.len() == self.rows.len() {
+            self.meta.columns(
+                &(0..self.width())
+                    .filter(|&j| j != col - 1)
+                    .map(Some)
+                    .collect::<Vec<_>>(),
+            );
+        }
         for &i in rows {
             let s = &mut self.rows[i].seq;
             s.remove(col - 1);
@@ -118,6 +140,12 @@ impl Alignment {
         if sites.iter().all(|s| s.gaps == n) {
             return Err("All columns contain only gaps".into());
         }
+        self.meta.columns(
+            &(0..sites.len())
+                .filter(|&j| sites[j].gaps < n)
+                .map(Some)
+                .collect::<Vec<_>>(),
+        );
         for r in &mut self.rows {
             r.seq = (0..r.seq.len())
                 .filter(|&i| sites[i].gaps < n)
@@ -187,4 +215,35 @@ pub fn write_file(path: &Path, text: &str) -> Result<()> {
         Ok(())
     }
     save(path, text).map_err(|e| format!("{} — {e}", path.display()))
+}
+
+impl Alignment {
+    pub fn select_data(&self, rows: &[usize], cols: &[usize]) -> Self {
+        let mut a = self.clone();
+        a.rows = rows
+            .iter()
+            .map(|&i| {
+                let mut r = self.rows[i].clone();
+                if !cols.is_empty() {
+                    r.seq = cols
+                        .iter()
+                        .map(|&j| r.seq.get(j).copied().unwrap_or(b'-'))
+                        .collect()
+                }
+                r
+            })
+            .collect();
+        metadata::remap(
+            &mut a.meta.groups,
+            &rows.iter().copied().map(Some).collect::<Vec<_>>(),
+        );
+        if !cols.is_empty() {
+            a.meta
+                .columns(&cols.iter().copied().map(Some).collect::<Vec<_>>())
+        }
+        if rows.len() != self.rows.len() {
+            a.meta.trees.clear()
+        }
+        a
+    }
 }

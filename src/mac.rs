@@ -15,6 +15,7 @@ pub struct MenuBar {
 impl MenuBar {
     pub fn new(ctx: &Context) -> Self {
         let menu = Menu::new();
+        let _ = WAKE.set(ctx.clone());
         let item = |id: &str, label: &str, key: Option<Code>| {
             MenuItem::with_id(
                 id,
@@ -56,7 +57,7 @@ impl MenuBar {
                         Code::KeyS,
                     )),
                 ),
-                &item("close", "Close Window", Some(Code::KeyW)),
+                &item("close", "Close Document", Some(Code::KeyW)),
             ],
         )
         .unwrap();
@@ -134,7 +135,8 @@ impl MenuBar {
             "example" => Example,
             "save" => Save,
             "saveas" => SaveAs,
-            "close" | "quit" => Quit,
+            "close" => CloseTab,
+            "quit" => Quit,
             "undo" => Undo,
             "redo" => Redo,
             "find" => Find,
@@ -146,5 +148,46 @@ impl MenuBar {
             "help" => Help,
             _ => return None,
         })
+    }
+}
+
+use objc2::{define_class, msg_send, rc::Retained, runtime::AnyObject, sel};
+use objc2_foundation::{NSAppleEventDescriptor as Event, NSAppleEventManager, NSObject};
+use std::{
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
+static FILES: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+static WAKE: OnceLock<Context> = OnceLock::new();
+pub fn files() -> Vec<PathBuf> {
+    std::mem::take(&mut *FILES.lock().unwrap())
+}
+define_class!(
+    #[unsafe(super(NSObject))]
+    pub struct Finder;
+    impl Finder {
+        #[unsafe(method(openDocuments:reply:))]
+        fn open(&self,event:&Event,_reply:*mut AnyObject){
+            // The direct object of an Open Documents event is a one-based descriptor list.
+            let list:Option<Retained<Event>>=unsafe{msg_send![event,paramDescriptorForKeyword:u32::from_be_bytes(*b"----")]};
+            if let Some(list)=list{
+                for i in 1..=list.numberOfItems(){
+                    if let Some(path)=list.descriptorAtIndex(i).and_then(|v|v.fileURLValue()).and_then(|url|url.path()){
+                        FILES.lock().unwrap().push(PathBuf::from(path.to_string()));
+                    }
+                }
+                if let Some(ctx)=WAKE.get(){ctx.request_repaint()}
+            }
+        }
+    }
+);
+pub fn register() -> Retained<Finder> {
+    use objc2::ClassType;
+    // Keep the target alive throughout the event loop, including launch events before the first frame.
+    unsafe {
+        let target: Retained<Finder> = msg_send![Finder::class(), new];
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        let _: () = msg_send![&*manager,setEventHandler:&*target,andSelector:sel!(openDocuments:reply:),forEventClass:u32::from_be_bytes(*b"aevt"),andEventID:u32::from_be_bytes(*b"odoc")];
+        target
     }
 }
