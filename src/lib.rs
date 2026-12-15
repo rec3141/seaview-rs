@@ -3,6 +3,7 @@ pub mod align;
 pub mod analysis;
 pub mod consensus;
 pub mod formats;
+pub mod inference;
 pub mod metadata;
 pub mod tree;
 

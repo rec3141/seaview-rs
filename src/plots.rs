@@ -32,6 +32,7 @@ pub struct View {
 struct Point {
     at: Pos2,
     label_pos: Pos2,
+    angle: f32,
     left: bool,
     label: String,
     tip: bool,
@@ -41,6 +42,7 @@ struct Point {
 struct Diagram {
     size: Vec2,
     lines: Vec<[Pos2; 2]>,
+    guides: Vec<[Pos2; 2]>,
     points: Vec<Point>,
     scale: f32,
     step: f32,
@@ -95,6 +97,7 @@ impl Diagram {
         self.points.push(Point {
             at,
             label_pos,
+            angle: k,
             left,
             label: if !tip && self.hide_support {
                 String::new()
@@ -125,7 +128,7 @@ impl Diagram {
             .unwrap_or(0) as f32
             * 10.
             + 40.;
-        let radius = ((width * 0.5 - margin).max(180.).max(n * 25. / TAU)) * zoom;
+        let radius = ((width * 0.5 - margin).clamp(165., 270.).max(n * 4.6)) * zoom;
         let span = if circular {
             radius
         } else {
@@ -133,7 +136,7 @@ impl Diagram {
         };
         let radius = radius.max(n * 4.6);
         let size = if circular {
-            Vec2::splat((radius + margin) * 2.)
+            vec2((radius + margin) * 2., radius * 2. + 60.)
         } else {
             vec2(span + margin + 48., n * 25. * zoom + 48.)
         };
@@ -141,6 +144,7 @@ impl Diagram {
         let mut d = Self {
             size,
             lines: vec![],
+            guides: vec![],
             points: vec![],
             scale: span / root.height(scaled).max(1e-12),
             step: if circular { TAU / n } else { 25. * zoom },
@@ -157,23 +161,68 @@ impl Diagram {
                     .iter_mut()
                     .filter(|p| p.tip && p.left == left)
                     .collect();
-                side.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
-                let step = 18.;
+                side.sort_by(|a, b| a.angle.sin().total_cmp(&b.angle.sin()));
                 let count = side.len() as f32;
-                let center = size.x / 2.;
-                let mut y = center - radius.max(count * step / 2.);
-                let xmax = center + if left { -radius } else { radius };
+                let center = size / 2.;
+                let xmax = center.x + if left { -radius } else { radius };
                 for (i, p) in side.into_iter().enumerate() {
-                    let ymax =
-                        center + radius.max(count * step / 2.) - (count - i as f32 - 1.) * step;
-                    let end = pos2(xmax, p.at.y.max(y).min(ymax));
-                    d.lines.push([p.at, end]);
+                    let rim = (center + Vec2::angled(p.angle) * span).to_pos2();
+                    let y = center.y + radius * (2. * (i as f32 + 0.5) / count - 1.);
+                    let end = pos2(xmax, y);
+                    d.guides.extend([[p.at, rim], [rim, end]]);
                     p.label_pos = end + vec2(if left { -8. } else { 8. }, 0.);
-                    y = end.y + step;
                 }
             }
         }
+        d.place_labels();
         d
+    }
+    fn place_labels(&mut self) {
+        let mut occupied = vec![];
+        for p in &self.points {
+            occupied.push(Rect::from_center_size(p.at, Vec2::splat(9.)));
+            if p.tip {
+                let size = vec2(p.label.chars().count() as f32 * 9., 16.);
+                let anchor = if p.left {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::LEFT_CENTER
+                };
+                occupied.push(anchor.anchor_size(p.label_pos, size))
+            }
+        }
+        for p in self
+            .points
+            .iter_mut()
+            .filter(|p| !p.tip && !p.label.is_empty())
+        {
+            let size = vec2(p.label.chars().count() as f32 * 7. + 2., 13.);
+            let mut placed = false;
+            for dy in [-8., 8., 0., -16., 16.] {
+                for left in [true, false] {
+                    let pos = p.at + vec2(if left { -6. } else { 6. }, dy);
+                    let anchor = if left {
+                        Align2::RIGHT_CENTER
+                    } else {
+                        Align2::LEFT_CENTER
+                    };
+                    let area = anchor.anchor_size(pos, size);
+                    if area.left() >= 0.
+                        && area.right() < self.size.x
+                        && !occupied.iter().any(|r| r.intersects(area))
+                    {
+                        p.left = left;
+                        p.label_pos = pos;
+                        occupied.push(area);
+                        placed = true;
+                        break;
+                    }
+                }
+                if placed {
+                    break;
+                }
+            }
+        }
     }
     fn svg(&self) -> String {
         let mut s = format!(
@@ -184,6 +233,14 @@ impl Diagram {
             write!(s, "M{} {}L{} {} ", a.x, a.y, b.x, b.y).unwrap()
         }
         s.push_str("\"/>");
+        for [a, b] in &self.guides {
+            writeln!(
+                s,
+                "<path stroke=\"#cad5df\" stroke-dasharray=\"3 3\" d=\"M{} {}L{} {}\"/>",
+                a.x, a.y, b.x, b.y
+            )
+            .unwrap()
+        }
         for p in &self.points {
             let color = if p.selected { "#0864db" } else { "#18283e" };
             let text = p
@@ -253,16 +310,30 @@ pub fn export(a: &App, pdf_file: bool) -> Result<()> {
     }
 }
 pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
-    let Some(d) = diagram(a, ui.available_width() - 18.) else {
+    let width = if a.view.circular {
+        ui.available_width().min(ui.available_height() + 300.)
+    } else {
+        ui.available_width()
+    };
+    let Some(d) = diagram(a, width - 18.) else {
         return;
     };
     let mut click = None;
     ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let (area, _) = ui.allocate_exact_size(d.size, Sense::hover());
+            let (area, _) = ui.allocate_exact_size(d.size.max(ui.available_size()), Sense::hover());
+            let area = Rect::from_center_size(area.center(), d.size);
             let origin = area.min.to_vec2();
             let paint = ui.painter();
+            for [x, y] in d.guides {
+                paint.extend(Shape::dashed_line(
+                    &[x + origin, y + origin],
+                    Stroke::new(0.85_f32, p.muted.gamma_multiply(0.52)),
+                    3.,
+                    3.,
+                ));
+            }
             for [x, y] in d.lines {
                 paint.line_segment([x + origin, y + origin], Stroke::new(1.4_f32, p.muted));
             }
@@ -306,12 +377,28 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
                         p.muted
                     },
                 );
+                if r.hovered()
+                    && let Some(n) = a.tree.as_ref().and_then(|t| t.at(&node.path))
+                {
+                    let distance = n
+                        .length
+                        .map(|d| format!(" · length {d:.5}"))
+                        .unwrap_or_default();
+                    r.clone().on_hover_text(format!(
+                        "{}{} · {} tips",
+                        n.label,
+                        distance,
+                        n.leaves()
+                    ));
+                }
                 if r.clicked() {
                     click = Some((node.path, node.tip))
                 }
             }
         });
-    if let Some((path, tip)) = click {
+    if let Some((path, tip)) = click
+        && !a.busy()
+    {
         let tool = if tip && a.view.tool == Tool::Rotate {
             Tool::Select
         } else {

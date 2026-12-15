@@ -84,6 +84,7 @@ impl MenuBar {
                 &item("find", "Find…", Some(Code::KeyF)),
                 &item("add", "Add Sequence…", None),
                 &item("edit", "Edit Sequence…", None),
+                &item("append", "Append from Text…", None),
                 &item("duplicate", "Duplicate Sequence", Some(Code::KeyD)),
                 &item("consensus", "Add Consensus", None),
                 &item("consensus_settings", "Consensus Options…", None),
@@ -103,6 +104,23 @@ impl MenuBar {
             ],
         )
         .unwrap();
+        let analysis = Submenu::with_items(
+            "Analysis",
+            true,
+            &[
+                &item("organize", "Site Sets, Groups and Annotations…", None),
+                &item("stats", "Alignment Statistics…", None),
+                &item("selected_stats", "Selection Statistics…", None),
+                &Native::separator(),
+                &item("regions", "Align Selected Rows", None),
+                &item("profiles", "Align Profiles", None),
+                &item("concat", "Concatenate by Name…", None),
+                &Native::separator(),
+                &item("build", "Build Tree…", None),
+                &item("link", "Link Newick File…", None),
+            ],
+        )
+        .unwrap();
         let window = Submenu::with_items(
             "Window",
             true,
@@ -111,7 +129,7 @@ impl MenuBar {
         .unwrap();
         let help =
             Submenu::with_items("Help", true, &[&item("help", "Quick Reference", None)]).unwrap();
-        menu.append_items(&[&app, &file, &edit, &view, &window, &help])
+        menu.append_items(&[&app, &file, &edit, &view, &analysis, &window, &help])
             .unwrap();
         menu.init_for_nsapp();
         let (tx, rx) = mpsc::channel();
@@ -125,6 +143,15 @@ impl MenuBar {
     pub fn action(&self) -> Option<Action> {
         use Action::*;
         Some(match self.rx.try_recv().ok()?.as_str() {
+            "organize" => Organize,
+            "stats" => Stats(false),
+            "selected_stats" => Stats(true),
+            "regions" => Region(true, false),
+            "profiles" => Region(true, true),
+            "concat" => Concatenate,
+            "build" => BuildTree,
+            "link" => LoadTree(None),
+            "append" => Append,
             "settings" => Settings(Section::Appearance),
             "consensus_settings" => Settings(Section::Consensus),
             "duplicate" => Duplicate,

@@ -4,7 +4,7 @@ A desktop editor for multiple sequence alignments and Newick trees. This is an i
 
 ![Alignment editor with the upstream example](docs/alignment.png)
 
-[Dark appearance](docs/alignment-dark.png) · [Settings](docs/settings.png) · [Reference view](docs/reference.png) · Screenshots show the Linux build.
+[Dark appearance](docs/alignment-dark.png) · [Settings](docs/settings.png) · [Reference view](docs/reference.png) · [Circular tree](docs/circular.png) · [Tree analysis](docs/inference.png) · Screenshots show the Linux build.
 
 ## Run
 
@@ -24,25 +24,45 @@ On macOS, install Xcode Command Line Tools and Rust via rustup. Build a local ap
 
 The script targets macOS 12 or newer, creates `dist/SeaView.app`, verifies the ad hoc signature, runs conversion and tree smoke tests, and writes `dist/SeaView-macOS.zip`. Public distribution would need Developer ID signing and notarization. The GitHub Actions workflow runs the universal build on macOS. No hosted run is required for a local build.
 
-The Linux build needs a desktop session with OpenGL and a file portal. The CLI works without a display. Optional external tools are Clustal Omega (`clustalo`), MUSCLE 5 (`muscle`), and MAFFT (`mafft`). The editor checks Homebrew and MacPorts binary directories and PATH. These programs are installed separately.
+The Linux build needs a desktop session with OpenGL and a file portal. The CLI works without a display. Optional external tools are Clustal Omega (`clustalo`), MUSCLE 5 (`muscle`), and MAFFT (`mafft`). Maximum likelihood requires PhyML (`phyml`). The editor checks Homebrew and MacPorts binary directories and PATH. These programs are installed separately.
 
 ## Open and edit
 
-- **Open** shows all files immediately. Drag one file into the window, use Command-O, or pass a path on the command line. Detection uses the actual contents, including gzip magic bytes. The suffix can be absent or misleading. The editor opens SeaView’s bundled example when launched without a path.
+- **Open** shows all files immediately. Select several files, drop them into the window, or pass multiple paths on the command line. Each tab keeps its own edits, undo history and destinations. Command-W closes the current document. The Mac bundle registers alignment and tree extensions with Finder for Open With. Detection uses the actual contents, including gzip magic bytes. The suffix can be absent or misleading. The editor opens SeaView’s bundled example when launched without a path.
 - **New from text** accepts pasted alignment text. Use Command-N or the three-dot menu. Use Control in place of Command on Linux.
 - Click a cell to position the cursor. Click a row name to select it. Shift extends a range, and Command-click toggles rows. Double-click a name to edit it.
 - Space or minus inserts a gap. Backspace removes a gap immediately to the left only when every selected row has one. Enable typing in **Edit** to replace residues. Escape turns typing off and clears selections. Command-Z undoes alignment changes and Shift-Command-Z redoes them.
 - Drag across the ruler to mark columns, then copy or save the selected rows, or delete the marked columns across all rows. Click the ruler to clear the mark. Drag along the bottom overview to navigate.
 - Command-F searches names or exact motifs, ignoring case. Enter repeats the search. Motif search skips gaps by default, but a query containing a dash matches gaps literally. Enter a one-based position such as `#151` to jump to a site. Switch the inferred sequence type using **Edit** if needed.
 - **Save As** proposes a new file. An alignment's output format follows its extension. Command-S reuses the destination after a full save in the current session. Tree and alignment destinations are separate. Save the tree before changing its source alignment.
-- **Align** works on all rows. Each run uses a private temporary directory and temporary identifiers. The editor restores row order, name, note, and letter case and checks that ungapped residues match before accepting results.
-- **Tree** builds a neighbor-joining tree from 2–500 rows using uncorrected p-distances over pairwise comparable sites. Click internal nodes to reverse child order. Negative branch lengths are drawn as zero and retained in Newick. **Dot plot** compares two ungapped rows at an adjustable exact-match length, up to 25 million site pairs.
+- **Data** manages site sets, species groups, annotation tracks and document notes. Positions count from 1. Enter ranges such as `1-6 12 20-25`, or use the variable-site and codon presets. Click **Select** next to a saved set or group to apply it. Annotation text appears below the sequences.
+- **Edit** can append pasted rows, reverse, complement, exchange U and T, or remove gaps from selected sequences. **View as protein** previews frames 1–3 using the standard genetic code. Partial codons at the end are omitted. Ambiguous or partly gapped codons appear as X. Return to nucleotides to edit. Saving a preview exports a separate protein file.
+- **Align** can operate on all rows, selected rows or marked intervals. For profile alignment select one profile and leave the other unselected. Clustal Omega aligns those two groups. The editor runs installed tools in temporary directories with temporary names and checks the resulting IDs, lengths and residues. It restores case, notes and row order. Each marked interval is realigned separately. Site annotations stay at relative column offsets within that interval and are clipped if it shrinks.
+- **Align > Concatenate by name** joins exact names, pads missing rows with question marks and adds a site set for the appended columns. Matching group names are combined. Save the result separately if either file has custom metadata.
+- **Edit > Statistics** reports complete, variable and informative columns, missing data, gaps, GC percentage for nucleotides, and pairwise identity. Nucleotide comparisons count transitions and transversions. Pairs use comparable, unambiguous sites. Copy or export the table as TSV. Pairwise output is limited to 500 rows.
+- **Dot plot** compares two ungapped rows at an adjustable exact-match length, up to 25 million site pairs.
+
+## Trees
+
+**Tree** opens an associated tree when available. Otherwise it builds a neighbor-joining tree using observed differences. **Edit > Associated trees** links a Newick file or switches between embedded trees. The tree toolbar switches between rectangular and circular layouts. Toggle **Lengths** to display topology alone. Negative lengths are drawn as zero and retained in Newick.
+
+Choose a tool, then click a node to rotate, reroot at the midpoint of a branch, select the corresponding alignment rows or focus on a subtree. Click **Full tree** to leave subtree view. Selected rows highlight matching tips. In the **Tree** menu, reorder the alignment by tip order, store a tree in the alignment, undo a tree edit or export the displayed subtree as PDF or SVG. Save As in tree view writes the whole Newick tree.
+
+**Build** in tree view or **Edit > Build tree** opens analysis settings. Use all rows or the current selection, optionally restricted to marked sites. The complete-data option discards any column with a missing, ambiguous or gapped entry.
+
+| Method | Options and limits |
+| --- | --- |
+| Neighbor joining and BioNJ | Observed distance for either sequence type. JC69, K2P, HKY and LogDet for nucleotides. Poisson and Kimura for proteins. Undefined distances stop the analysis. |
+| Parsimony | Stepwise addition with unordered Fitch scoring. Ties follow input order. A heuristic search with at most 100 rows. |
+| PhyML | Separately installed executable, at least four rows. Select a DNA or protein model and optionally SH-like support when bootstrap is off. |
+
+Tree inference accepts 2–500 uniquely named rows. Standard bootstrap and transfer bootstrap expectation (TBE) resample columns with a seed. They require four or more rows and report percentages on internal splits. The editor checks cancellation between replicates. PhyML starts a separate process per replicate. Save or embed a tree before changing the alignment.
 
 ## Settings and comparison
 
 Open **SeaView > Settings** with Command-comma or choose **Settings** in the three-dot menu. **Apply once** changes the current session. **Save defaults** also remembers the choices after restarting. **Reset all** resets the panel, and **Cancel** discards pending changes.
 
-- **Appearance** controls the theme, zoom, name column width, original letter case, background colors, nucleotide palette, inspector and overview. The display choices leave sequence data unchanged.
+- **Appearance** controls the theme, zoom, name column width, original letter case, background colors, nucleotide palette, inspector and overview. The toolbar color menu also offers codons by translated amino acid and protein hydropathy. The display choices leave sequence data unchanged.
 - **Consensus** previews up to 30 sites from the selected rows. The grid header uses all rows. Choose **Edit > Consensus > Add consensus** to insert a full-width consensus of the selected rows below the last selected row. The insertion ignores marked columns to keep sites aligned. Command-Z undoes it.
 - **Files & tools** controls full FASTA headers, searching across gaps, the default format for full alignment exports, which external aligner appears first, tree scaling and dot plot match length. Open always detects the file format from its contents.
 - **Reference view** uses the selected sequence as a fixed reference. Select one row and press Command-R, or choose **Use selected row as reference** in the color menu. Matching residues in other rows appear as dots. You can search, select and export original data. Exit with Escape or Command-R to edit again.
@@ -57,16 +77,18 @@ Preferences live in `~/Library/Application Support/SeaView Rust/settings.json` o
 | Format | Output extension | Handling |
 | --- | --- | --- |
 | FASTA | .fasta, .fa, .fna, .faa | By default the first word is the name and the remainder is a note. Full header mode treats the entire header as the name. |
-| NEXUS | .nxs, .nex | One DNA, RNA or protein matrix plus simple TAXON text notes. Quoted labels supported. |
+| NEXUS | .nxs, .nex | One DNA, RNA or protein matrix, quoted labels, taxon notes, sets, SeaView headers, footers, and associated trees. |
 | CLUSTAL | .aln | Blocked alignment, no notes. |
 | PHYLIP | .phy | Reads sequential and interleaved matrices. Writes relaxed names. |
-| MASE | .mase | Per-sequence comments, no global headers. |
+| MASE | .mase | Per-sequence comments, global header, segments, groups, annotation lines and trees. |
 | MSF | .msf | Alignment with per-row checksums, no notes. |
 | Newick | .nwk, .tre | One tree with labels and optional lengths. |
 
-Keep original files. Re-exporting writes supported sequence data and notes only. It omits embedded trees, sets, rich metadata, and Newick comments. Export is uncompressed. NEXUS, CLUSTAL, PHYLIP, and MSF pad shorter rows with gaps. For names containing spaces, save as NEXUS or MASE, or enable full FASTA headers. A FASTA header cannot distinguish a multiword name from a separate note in that mode. Translation uses the standard genetic code in frame 1, drops incomplete terminal codons, and treats ambiguous or partly gapped codons as X. It replaces the alignment and can be undone.
+Keep original files. Unchanged NEXUS and MASE saves reuse the input text after decoding and newline normalization. Structural edits rebuild the supported metadata. Opaque NEXUS commands are carried through where possible, but their internal row and site references cannot be updated automatically. Other formats can omit metadata. Standalone Newick export omits comments. Export is uncompressed.
 
-The viewer shows one document at a time. Database retrieval, profile and subsequence alignment, named species/site sets, alternate genetic codes, advanced tree inference and support methods, rerooting, reconciliation, print/PDF output, and full upstream CLI compatibility remain outside this version. This build has no Finder file association. Use Open or drop a file into the window.
+NEXUS, CLUSTAL, PHYLIP and MSF pad shorter rows with gaps. Names containing spaces require NEXUS, MASE or full FASTA headers. FASTA cannot distinguish a multiword name from a separate note in full header mode.
+
+Database retrieval, alternate genetic codes, reconciliation, alignment printing and full upstream CLI compatibility remain outside this version.
 
 ## Command line
 
@@ -74,9 +96,13 @@ The viewer shows one document at a time. Database retrieval, profile and subsequ
 target/release/seaview convert examples/example.nxs example.fasta
 target/release/seaview tree examples/example.nxs example.nwk
 target/release/seaview translate examples/example.nxs protein.nxs
+target/release/seaview stats examples/example.nxs summary.tsv
+target/release/seaview bionj examples/example.nxs bionj.nwk
+target/release/seaview draw bionj.nwk tree.svg
+target/release/seaview circular bionj.nwk tree.pdf
 ```
 
-The commands `clustalo`, `muscle`, and `mafft` take the same input and output path arguments. CLI writes replace the specified output path.
+The commands `parsimony`, `phyml`, `clustalo`, `muscle` and `mafft` take the same input and output path arguments. CLI writes replace the specified output path.
 
 ## Verification and provenance
 
@@ -87,6 +113,6 @@ cargo test --locked
 cargo test --locked -- --include-ignored
 ```
 
-The last command requires all three external aligners. The reference archive is separate from the build. Run `./upstream/fetch.sh` to download, verify and unpack the pinned SeaView 5.1 archive in `upstream/seaview/`. Its manual is `upstream/seaview/seaview.html`. Reference files include `use_mase_files.cxx` and `nexus.cxx` for formats, `seaview.cxx` for editing, `align.cxx` for external tools, and `treedraw.cxx` for tree display. No upstream object files are linked.
+The last command requires all three external aligners and PhyML. The reference archive is separate from the build. Run `./upstream/fetch.sh` to download, verify and unpack the pinned SeaView 5.1 archive in `upstream/seaview/`. Its manual is `upstream/seaview/seaview.html`. Reference files include `use_mase_files.cxx` and `nexus.cxx` for formats, `seaview.cxx` for editing, `align.cxx` for external tools, and `treedraw.cxx` for tree display. No upstream object files are linked.
 
 See [NOTICE](NOTICE) for attribution and [LICENSE](LICENSE) for the GNU GPL.

@@ -59,7 +59,8 @@ pub fn region(
     if profile && (rows.is_empty() || rows.len() == a.rows.len() || tool != Tool::Clustal) {
         return Err("Select the first profile and leave the second unselected. Profile alignment uses Clustal Omega.".into());
     }
-    if sites.iter().any(|&j| j >= width)
+    if rows.iter().collect::<std::collections::HashSet<_>>().len() != rows.len()
+        || sites.iter().any(|&j| j >= width)
         || sites.windows(2).any(|w| w[0] >= w[1])
         || rows.iter().any(|&i| i >= a.rows.len())
     {
@@ -87,6 +88,9 @@ pub fn region(
         );
         a.meta.columns(&mapping);
         for (i, row) in a.rows.iter_mut().enumerate() {
+            if len == span && !targets.contains(&i) {
+                continue;
+            }
             if row.seq.len() <= end {
                 row.seq.resize(end + 1, b'-')
             }

@@ -35,5 +35,10 @@ codesign --verify --strict --verbose "$app"
 "$exe" convert examples/example.nxs target/roundtrip.nxs
 "$exe" tree target/roundtrip.nxs target/roundtrip.nwk
 test -s target/roundtrip.nwk
+"$exe" bionj target/roundtrip.nxs target/bionj.nwk
+"$exe" circular target/bionj.nwk target/circular.pdf
+"$exe" draw target/bionj.nwk target/rectangular.svg
+test -s target/circular.pdf
+test -s target/rectangular.svg
 ditto -c -k --keepParent "$app" "$PWD/dist/SeaView-macOS.zip"
 echo "Built $app"

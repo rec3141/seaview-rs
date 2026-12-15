@@ -88,3 +88,17 @@ fn vector_outputs() {
         assert!(String::from_utf8_lossy(&std::fs::read(path).unwrap()).contains(key));
     }
 }
+
+#[test]
+fn residue_edits_keep_vendor_and_translation_blocks() {
+    let raw = DOC
+        .replace("TREE 'first'", "TREE 'a=b'")
+        .replace("key='a;b';", "FORMAT DATATYPE=STANDARD; key='a;b';");
+    let (mut a, f) = parse(&raw).unwrap();
+    a.rows[0].seq[0] = b'T';
+    let out = encode(&a, f).unwrap();
+    assert!(out.contains("TRANSLATE 1 'a one',2 b,3 c; TREE 'a=b'=(1,(2,3));"));
+    assert!(out.contains("BEGIN CUSTOM; FORMAT DATATYPE=STANDARD; key='a;b'; END;"));
+    assert_eq!(parse(&out).unwrap().0, a);
+    assert_eq!(a.meta.trees[0], ("a=b".into(), "('a one',(b,c));".into()));
+}

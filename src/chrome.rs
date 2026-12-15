@@ -352,6 +352,9 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
             if !a.view.focus.is_empty() && ui.button("Full tree").clicked() {
                 a.view.focus.clear()
             }
+            if !a.standalone && ui.button("Build…").clicked() {
+                a.next = Some(BuildTree)
+            }
             dropdown(ui, "Tree", |ui| {
                 ui.checkbox(&mut a.view.hide_support, "Hide internal labels");
                 option(ui, a, "Reverse root", Flip);
@@ -405,6 +408,7 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "Copy selected as FASTA", Copy);
                 option(ui, a, "Save selected…", ExportSelection);
                 ui.separator();
+                option(ui, a, "Build tree…", BuildTree);
                 ui.menu_button("Associated trees", |ui| linked_trees(ui, a));
                 option(ui, a, "Statistics · all rows", Stats(false));
                 option(ui, a, "Statistics · selection", Stats(true));
@@ -508,6 +512,7 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                         );
                         option(ui, a, "Concatenate by name…", Concatenate);
                         ui.separator();
+                        option(ui, a, "Build tree…", BuildTree);
                         option(ui, a, "Files & tools…", Settings(Section::Files));
                     });
                 });
@@ -739,6 +744,7 @@ pub fn show(ctx: &Context, a: &mut App) {
                 }
                 if a.busy() {
                     ui.spinner();
+                    a.progress(ui);
                 }
                 let c = if a.error { rgb(0xe45a48) } else { p.muted };
                 if a.tab == Tab::Alignment

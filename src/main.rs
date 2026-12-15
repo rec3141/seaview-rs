@@ -1,4 +1,5 @@
 mod app;
+mod build_tree;
 mod chrome;
 mod grid;
 #[cfg(target_os = "macos")]
@@ -25,7 +26,7 @@ fn run() -> Result<()> {
             .first()
             .is_some_and(|s| s.to_string_lossy().starts_with('-'))
     {
-        const HELP: &str = "seaview [FILE ...]\nseaview draw|circular TREE OUTPUT.svg|OUTPUT.pdf\nseaview convert|tree|translate|clustalo|muscle|mafft INPUT OUTPUT\nOutput alignment format follows the filename extension. Tree output is Newick.";
+        const HELP: &str = "seaview [FILE ...]\nseaview draw|circular TREE OUTPUT.svg|OUTPUT.pdf\nseaview convert|tree|bionj|parsimony|phyml|stats|translate|clustalo|muscle|mafft INPUT OUTPUT\nOutput alignment format follows the filename extension. Tree output is Newick.";
         if args.len() == 1 && matches!(args[0].to_str(), Some("-h" | "--help")) {
             println!("{HELP}");
             return Ok(());
@@ -49,6 +50,26 @@ fn run() -> Result<()> {
         };
         let output = &args[2];
         let a = match args[0].to_str() {
+            Some("stats") => return write_file(output, &a.report()),
+            Some(name @ ("bionj" | "parsimony" | "phyml")) => {
+                use seaview::inference::{Config, Method, infer};
+                let method = match name {
+                    "bionj" => Method::BioNJ,
+                    "phyml" => Method::PhyML,
+                    _ => Method::Parsimony,
+                };
+                return write_file(
+                    output,
+                    &infer(
+                        &a,
+                        Config {
+                            method,
+                            ..Default::default()
+                        },
+                    )?
+                    .newick(),
+                );
+            }
             Some("tree") => return write_file(output, &tree::join(&a)?.newick()),
             Some("convert") => a,
             Some("translate") => a.translated(0)?,

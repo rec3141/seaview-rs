@@ -7,4 +7,4 @@ This port is distributed under GNU GPL version 3 or later. See LICENSE.
 The downloaded reference source has its own notices, including separate terms
 for PHYLIP files by Joseph Felsenstein and GPL files by Stéphane Guindon.
 The Rust binary does not compile or link the reference C/C++ source.
-Clustal Omega, MAFFT and MUSCLE are optional, separately installed programs.
+Clustal Omega, MAFFT, MUSCLE and PhyML are optional, separately installed programs.

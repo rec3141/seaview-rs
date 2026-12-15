@@ -18,7 +18,7 @@ impl Node {
             child.rename_leaves(names)
         }
     }
-    fn leaf(label: String) -> Self {
+    pub(crate) fn leaf(label: String) -> Self {
         Self {
             label,
             length: None,
@@ -173,36 +173,11 @@ pub fn parse(input: &str) -> Result<Node> {
 
 /// Neighbor joining with pairwise deletion and uncorrected p-distances.
 pub fn join(a: &Alignment) -> Result<Node> {
-    let n = a.rows.len();
-    if !(2..=500).contains(&n) {
-        return Err("Choose an alignment of 2 to 500 sequences for neighbor joining".into());
-    }
+    crate::inference::infer(a, Default::default())
+}
+pub(crate) fn cluster(a: &Alignment, mut d: Vec<Vec<f64>>, bio: bool) -> Node {
     let mut nodes: Vec<_> = a.rows.iter().map(|r| Node::leaf(r.name.clone())).collect();
-    let mut d = vec![vec![0.; n]; n];
-    let valid: &[u8] = if a.protein {
-        b"ACDEFGHIKLMNPQRSTVWY"
-    } else {
-        b"ACGT"
-    };
-    let normalize = |x: u8| if !a.protein && x == b'U' { b'T' } else { x };
-    for (i, x) in a.rows.iter().enumerate() {
-        for (j, y) in a.rows[..i].iter().enumerate() {
-            let mut count = 0;
-            let mut diff = 0;
-            for k in 0..x.seq.len().min(y.seq.len()) {
-                let (u, v) = (normalize(x.at(k)), normalize(y.at(k)));
-                if valid.contains(&u) && valid.contains(&v) {
-                    count += 1;
-                    diff += usize::from(u != v);
-                }
-            }
-            if count == 0 {
-                return Err(format!("No comparable sites for {} and {}", x.name, y.name));
-            }
-            d[i][j] = diff as f64 / count as f64;
-            d[j][i] = d[i][j];
-        }
-    }
+    let mut variance = d.clone();
     while nodes.len() > 2 {
         let m = nodes.len();
         let sums: Vec<f64> = d.iter().map(|r| r.iter().sum()).collect();
@@ -226,12 +201,27 @@ pub fn join(a: &Alignment) -> Result<Node> {
         left.length = Some(limb);
         b.length = Some(d[i][j] - limb);
         nodes[i].children = vec![left, b];
+        // BioNJ minimizes the variance of the reduced distances. NJ gives both taxa equal weight.
+        let v = variance[i][j];
+        let lambda = if bio && v > 0. {
+            let delta: f64 = (0..m).map(|k| variance[j][k] - variance[i][k]).sum();
+            (0.5 + delta / (2. * factor * v)).clamp(0., 1.)
+        } else {
+            0.5
+        };
         for k in 0..m {
             if k == i || k == j {
                 continue;
             }
-            d[i][k] = (d[i][k] + d[j][k] - d[i][j]) / 2.;
+            d[i][k] = lambda * (d[i][k] - limb) + (1. - lambda) * (d[j][k] - d[i][j] + limb);
+            variance[i][k] = lambda * variance[i][k] + (1. - lambda) * variance[j][k]
+                - lambda * (1. - lambda) * v;
+            variance[k][i] = variance[i][k];
             d[k][i] = d[i][k];
+        }
+        variance.remove(j);
+        for row in &mut variance {
+            row.remove(j);
         }
         d.remove(j);
         for row in &mut d {
@@ -241,11 +231,11 @@ pub fn join(a: &Alignment) -> Result<Node> {
     for node in &mut nodes {
         node.length = Some(d[0][1] / 2.);
     }
-    Ok(Node {
+    Node {
         label: String::new(),
         length: None,
         children: nodes,
-    })
+    }
 }
 
 impl Node {

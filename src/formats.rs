@@ -249,7 +249,8 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
     let mut interleave = false;
     let mut kind = None;
     let mut rows = vec![];
-    for cmd in clean.split('\0').map(str::trim) {
+    let mut block = String::new();
+    for cmd in clean[6..].split('\0').map(str::trim) {
         let upper = cmd.to_ascii_uppercase();
         let tokens: Vec<_> = upper
             .split(|c: char| c.is_whitespace() || c == '=')
@@ -257,6 +258,9 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
             .collect();
         let value = |k: &str| tokens.windows(2).find(|a| a[0] == k).map(|a| a[1]);
         match tokens.first().copied() {
+            Some("BEGIN") => block = tokens.get(1).unwrap_or(&"").to_string(),
+            Some("END" | "ENDBLOCK") => block.clear(),
+            _ if !matches!(block.as_str(), "DATA" | "CHARACTERS" | "TAXA") => continue,
             Some("DIMENSIONS") => {
                 if let Some(v) = value("NTAX") {
                     n = v.parse().map_err(|_| "Invalid NTAX")?;
@@ -304,6 +308,67 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
     Ok((rows, kind))
 }
 
+// Keep commands, translations and vendor blocks in their original positions for residue-only edits.
+fn replace_matrix(raw: &str, a: &Alignment) -> Option<String> {
+    let mut quote = false;
+    let mut depth = 0;
+    let mut token = None;
+    let mut matrix = None;
+    let mut notes = String::new();
+    let mut comment = 0;
+    for (i, c) in raw.char_indices() {
+        match c {
+            '[' if !quote => {
+                if depth == 0 {
+                    comment = i
+                }
+                depth += 1
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 && matrix.is_some() {
+                    notes.push_str(&raw[comment..=i]);
+                    notes.push('\n')
+                }
+            }
+            _ if depth > 0 => continue,
+            '\'' => quote = !quote,
+            ';' if !quote => {
+                if let Some(start) = matrix {
+                    let mut out = raw[..start].to_string();
+                    out.push_str("MATRIX\n");
+                    out.push_str(&notes);
+                    let width = a.width();
+                    for row in &a.rows {
+                        writeln!(
+                            out,
+                            "  '{}' {:-<width$}",
+                            row.name.replace('\'', "''"),
+                            row.text()
+                        )
+                        .unwrap()
+                    }
+                    out.push_str(&raw[i..]);
+                    return Some(out);
+                }
+                token = None;
+            }
+            _ if !quote && token.is_none() && !c.is_whitespace() => {
+                token = Some(i);
+                if raw[i..]
+                    .get(..6)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("MATRIX"))
+                    && raw[i + 6..].starts_with(char::is_whitespace)
+                {
+                    matrix = Some(i)
+                }
+            }
+            _ => (),
+        }
+    }
+    None
+}
+
 fn checksum(seq: &str) -> usize {
     seq.bytes()
         .enumerate()
@@ -319,9 +384,25 @@ pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Res
     use Format::*;
     if let Some((f, raw)) = &a.source.0
         && *f == fmt
-        && parse(raw).is_ok_and(|(original, _)| original == *a)
+        && let Ok((original, _)) = parse(raw)
     {
-        return Ok(raw.to_string());
+        if original == *a {
+            return Ok(raw.to_string());
+        }
+        if fmt == Nexus
+            && a.meta == original.meta
+            && a.protein == original.protein
+            && a.width() == original.width()
+            && a.rows.len() == original.rows.len()
+            && a.rows
+                .iter()
+                .zip(&original.rows)
+                .all(|(x, y)| x.name == y.name && x.note == y.note)
+            && let Some(updated) = replace_matrix(raw, a)
+            && parse(&updated).is_ok_and(|(check, _)| check == *a)
+        {
+            return Ok(updated);
+        }
     }
     let w = a.width();
     let n = a.rows.len();

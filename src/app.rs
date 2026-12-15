@@ -6,6 +6,10 @@ use seaview::{
     tree::{self, Node},
     write_file,
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
@@ -67,6 +71,7 @@ pub enum Action {
     ExportSelection,
     Flip,
     TreeUndo,
+    BuildTree,
     Reorder,
     Embed,
     LoadTree(Option<usize>),
@@ -81,6 +86,7 @@ struct Snapshot {
     dirty: bool,
 }
 enum Dialog {
+    Inference,
     Report(String),
     Organize(crate::organize::Editor),
     Append,
@@ -93,7 +99,7 @@ enum Dialog {
 enum Output {
     Report(String),
     Alignment(Alignment),
-    Tree(Node),
+    Tree(Node, String),
 }
 type Job = mpsc::Receiver<Result<Output>>;
 pub struct App {
@@ -129,6 +135,8 @@ pub struct App {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     job: Option<Job>,
+    options: crate::build_tree::Options,
+    progress: Option<(Arc<AtomicUsize>, usize)>,
     dialog: Option<Dialog>,
     draft_name: String,
     draft_data: String,
@@ -207,6 +215,8 @@ impl App {
             undo: vec![],
             redo: vec![],
             job: None,
+            options: Default::default(),
+            progress: None,
             dialog: None,
             draft_name: String::new(),
             draft_note: String::new(),
@@ -301,6 +311,7 @@ impl App {
         self.row = 0;
         self.col = 0;
         self.selection = vec![0];
+        self.options = Default::default();
         self.scroll = Vec2::ZERO;
         self.undo.clear();
         self.redo.clear();
@@ -537,6 +548,9 @@ impl App {
             let original = self.source.as_ref().is_some_and(|src| {
                 path.exists() && src.canonicalize().ok() == path.canonicalize().ok()
             });
+            if preview && self.saved.as_ref().is_some_and(|p| p == &path) {
+                return Err("Choose a separate destination for the protein export".into());
+            }
             if original && preview {
                 return Err("Choose another file for the translated alignment".into());
             }
@@ -617,6 +631,51 @@ impl App {
         );
         Ok(())
     }
+    pub fn progress(&mut self, ui: &mut Ui) {
+        if let Some((progress, total)) = &self.progress {
+            let current = progress.load(Ordering::Relaxed);
+            if current == usize::MAX {
+                ui.label("Stopping after this replicate…");
+            } else {
+                ui.label(format!("{current} / {total}"));
+                if ui.small_button("Cancel").clicked() {
+                    progress.store(usize::MAX, Ordering::Relaxed)
+                }
+            }
+        }
+    }
+    fn build_tree(&mut self, ctx: &Context) {
+        if !self.discard_tree() {
+            return;
+        }
+        let cfg = self.options.cfg;
+        let rows = if self.options.rows {
+            self.selection.clone()
+        } else {
+            (0..self.a.rows.len()).collect()
+        };
+        let sites = if self.options.sites {
+            self.marked()
+        } else {
+            vec![]
+        };
+        let a = self.a.select_data(&rows, &sites);
+        let progress = Arc::new(AtomicUsize::new(0));
+        if cfg.replicates > 0 {
+            self.progress = Some((progress.clone(), cfg.replicates))
+        }
+        self.start(ctx, format!("Building {}…", cfg.title()), move || {
+            let t = seaview::inference::infer_with(&a, cfg, |i| {
+                progress
+                    .compare_exchange(i.saturating_sub(1), i, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            })?;
+            if progress.load(Ordering::Relaxed) == usize::MAX {
+                return Err("Analysis canceled".into());
+            }
+            Ok(Output::Tree(t, cfg.title()))
+        })
+    }
     fn start(
         &mut self,
         ctx: &Context,
@@ -643,16 +702,19 @@ impl App {
             }
         };
         self.job = None;
+        self.progress = None;
         match result {
             Ok(Output::Report(text)) => {
                 self.dialog = Some(Dialog::Report(text));
                 self.message("Statistics ready", false)
             }
-            Ok(Output::Tree(t)) => {
+            Ok(Output::Tree(t, title)) => {
+                self.tree_dirty = false;
+                self.saved_tree = None;
                 self.tree = Some(t);
                 self.view = Default::default();
                 self.tab = Tab::Tree;
-                self.message("Neighbor joining  ·  p-distance", false);
+                self.message(title, false);
             }
             Ok(Output::Alignment(a)) => {
                 if let Err(e) = self.change(|s| {
@@ -709,6 +771,7 @@ impl App {
                     | Settings(_)
                     | View(_)
                     | LoadTree(_)
+                    | BuildTree
                     | Reference
                     | Stats(_)
                     | Protein(_)
@@ -756,6 +819,7 @@ impl App {
             }
             Save | SaveAs => self.save(false, matches!(action, SaveAs))?,
             ExportSelection => self.save(true, true)?,
+            BuildTree => self.dialog = Some(Dialog::Inference),
             LoadTree(which) => {
                 if !self.discard_tree() {
                     return Ok(());
@@ -787,7 +851,8 @@ impl App {
             View(Tab::Tree) if self.tree.is_none() => {
                 let a = self.a.clone();
                 self.start(ctx, "Building tree…".into(), move || {
-                    tree::join(&a).map(Output::Tree)
+                    tree::join(&a)
+                        .map(|t| Output::Tree(t, "Neighbor joining · observed distance".into()))
                 })
             }
             View(t) => {
@@ -853,7 +918,9 @@ impl App {
                     self.tree_dirty = true;
                 }
             }
-            _ if self.tab != Tab::Alignment => (),
+            _ if self.tab != Tab::Alignment => {
+                return Err("Switch to the alignment to use this command".into());
+            }
             Organize => self.dialog = Some(Dialog::Organize(crate::organize::Editor::new(self))),
             Append => {
                 self.error = false;
@@ -920,7 +987,16 @@ impl App {
                     else {
                         return Err("Choose an alignment".into());
                     };
-                    if !other.meta.extra.is_empty() && rfd::MessageDialog::new().set_title("Merge alignment data?").set_description("Custom NEXUS blocks from the second file will be omitted. Missing rows are filled with question marks.").set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Ok(())}
+                    if !other.meta.extra.is_empty() {
+                        let answer=rfd::MessageDialog::new()
+                            .set_title("Merge alignment data?")
+                            .set_description("Custom NEXUS blocks and comments from the second file will be omitted.")
+                            .set_buttons(rfd::MessageButtons::OkCancel)
+                            .show();
+                        if answer != rfd::MessageDialogResult::Ok {
+                            return Ok(());
+                        }
+                    }
                     self.change(|s| {
                         s.a.concatenate(
                             other,
@@ -1150,6 +1226,19 @@ impl App {
         }
     }
     fn modal(&mut self, ctx: &Context) {
+        if matches!(self.dialog, Some(Dialog::Inference)) {
+            let marked = self.range.map_or(self.mask.len(), |(lo, hi)| hi - lo + 1);
+            if let Some(run) = self
+                .options
+                .show(ctx, self.a.protein, self.selection.len(), marked)
+            {
+                self.dialog = None;
+                if run {
+                    self.build_tree(ctx)
+                }
+            }
+            return;
+        }
         if let Some(Dialog::Report(text)) = &self.dialog {
             let mut close = false;
             let mut error = None;
@@ -1441,6 +1530,15 @@ impl Workspace {
         }
     }
 }
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        for a in &self.tabs {
+            if let Some((progress, _)) = &a.progress {
+                progress.store(usize::MAX, Ordering::Relaxed)
+            }
+        }
+    }
+}
 impl eframe::App for Workspace {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
@@ -1513,6 +1611,9 @@ impl eframe::App for Workspace {
             if self.tabs.len() == 1 {
                 ctx.send_viewport_cmd(ViewportCommand::Close)
             } else if self.tabs[i].confirm() {
+                if let Some((progress, _)) = &self.tabs[i].progress {
+                    progress.store(usize::MAX, Ordering::Relaxed)
+                }
                 self.tabs.remove(i);
                 if self.active > i || self.active == self.tabs.len() {
                     self.active -= 1
@@ -1649,6 +1750,45 @@ mod tests {
         app.act(&ctx, Action::Protein(0)).unwrap();
         assert_eq!(app.a, original);
         assert!(!app.dirty)
+    }
+    #[test]
+    fn noncontiguous_edit_tracks_and_undo() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let mut a = formats::parse(">one\nAGCTGA\n>two\nACCCCG").unwrap().0;
+        a.meta.tracks.insert("score".into(), "abcdef".into());
+        a.meta.sites.insert("region".into(), vec![1, 2, 4]);
+        app.document(a.clone(), "sample".into());
+        app.mask = vec![0, 2, 5];
+        assert_eq!(app.subset().rows[0].text(), "ACA");
+        app.act(&ctx, Action::DeleteRange).unwrap();
+        assert_eq!(app.a.rows[0].text(), "GTG");
+        assert_eq!(app.a.meta.tracks["score"], "bde");
+        assert_eq!(app.a.meta.sites["region"], [0, 2]);
+        app.act(&ctx, Action::Undo).unwrap();
+        assert_eq!(app.a, a);
+        app.act(&ctx, Action::ReverseComplement).unwrap();
+        assert_eq!(app.a.rows[0].text(), "TCAGCT");
+        assert_eq!(app.a.rows[1], a.rows[1]);
+    }
+    #[test]
+    fn tree_reorder_preserves_linked_selection_and_group() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let mut a = formats::parse(">first\nAGCTGA\n>second\nACCCCG\n>third\nTGTATA")
+            .unwrap()
+            .0;
+        a.meta.groups.insert("pair".into(), vec![0, 1]);
+        app.document(a.clone(), "sample".into());
+        app.tree = Some(tree::parse("(third,first,second);").unwrap());
+        app.tab = Tab::Tree;
+        app.act(&ctx, Action::Reorder).unwrap();
+        assert_eq!(app.selection, [1]);
+        assert_eq!(app.a.meta.groups["pair"], [1, 2]);
+        assert_eq!(app.a.rows[0].name, "third");
+        assert!(app.tree.is_some());
+        app.act(&ctx, Action::Undo).unwrap();
+        assert_eq!(a, app.a);
     }
     #[test]
     fn independent_tabs_and_groups() {

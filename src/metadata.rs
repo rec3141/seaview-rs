@@ -187,9 +187,7 @@ impl Metadata {
             }
         }
         for (block, raw) in self.extra.iter().filter(|(k, _)| !k.is_empty()) {
-            if block.is_empty() {
-                writeln!(out, "{raw}").unwrap()
-            } else if !matches!(block.as_str(), "DATA" | "CHARACTERS") {
+            if !matches!(block.as_str(), "DATA" | "CHARACTERS") {
                 writeln!(out, "BEGIN {block};\n{raw}\nEND;").unwrap()
             }
         }
@@ -202,8 +200,7 @@ pub fn read_mase(input: &str, a: &mut Alignment) -> Result<()> {
     let m = &mut a.meta;
     let mut lines = input
         .lines()
-        .filter_map(|s| s.trim_start().strip_prefix(";;"))
-        .peekable();
+        .filter_map(|s| s.trim_start().strip_prefix(";;"));
     let mut header = vec![];
     while let Some(line) = lines.next() {
         if let Some(name) = line.strip_prefix('|') {
@@ -296,6 +293,7 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
     let mut comment = 0;
     let mut cmd = String::new();
     let mut start = 6;
+    let mut equal = None;
     let mut translations = BTreeMap::new();
     for (i, c) in input.char_indices().skip(6) {
         match c {
@@ -316,7 +314,12 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                 quoted = !quoted;
                 cmd.push(c)
             }
+            '=' if !quoted && equal.is_none() => {
+                equal = Some(i);
+                cmd.push(c)
+            }
             ';' if !quoted => {
+                let body = equal.take().map(|j| &input[j + 1..i]);
                 let raw = input[start..i].trim();
                 start = i + 1;
                 let clean = std::mem::take(&mut cmd);
@@ -327,6 +330,9 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                     .to_ascii_uppercase();
                 if key == "BEGIN"
                     || key == "END"
+                    || key == "ENDBLOCK"
+                    || matches!(block.as_str(), "SETS" | "ASSUMPTIONS" | "NOTES" | "SEAVIEW")
+                        && matches!(key.as_str(), "TEXT" | "TAXSET" | "CHARSET")
                     || matches!(block.as_str(), "DATA" | "CHARACTERS")
                         && matches!(key.as_str(), "DIMENSIONS" | "FORMAT" | "MATRIX")
                 {
@@ -382,11 +388,16 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                             && w[1].eq_ignore_ascii_case("TAXON")
                             && w[3].eq_ignore_ascii_case("TEXT") =>
                     {
-                        if let Ok(n) = w[2].parse::<usize>()
-                            && n > 0
-                            && let Some(r) = a.rows.get_mut(n - 1)
-                        {
-                            r.note = w[4].clone();
+                        let idx = w[2]
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|n| n.checked_sub(1))
+                            .or_else(|| a.rows.iter().position(|r| r.name == w[2]));
+                        if let Some(r) = idx.and_then(|i| a.rows.get_mut(i)) {
+                            if !r.note.is_empty() {
+                                r.note.push('\n')
+                            }
+                            r.note.push_str(&w[4]);
                             continue;
                         }
                     }
@@ -408,7 +419,7 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                         continue;
                     }
                     ("TREES", "TREE" | "UTREE") if w.len() >= 2 => {
-                        if let Some((_, body)) = raw.split_once('=') {
+                        if let Some(body) = body {
                             let mut tree = format!("{};", body.trim());
                             if !translations.is_empty()
                                 && let Ok(mut t) = crate::tree::parse(&tree)
