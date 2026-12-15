@@ -56,10 +56,19 @@ impl Consensus {
                 best = unknown;
             }
         }
-        if self.count_gaps && gaps > peak {
-            return if gaps >= required { b'-' } else { unknown };
-        }
+        let gap_call = |peak| {
+            (self.count_gaps && gaps > 0 && gaps >= peak).then_some(
+                if gaps > peak && gaps >= required {
+                    b'-'
+                } else {
+                    unknown
+                },
+            )
+        };
         if protein || !self.iupac {
+            if let Some(call) = gap_call(peak) {
+                return call;
+            }
             return if peak >= required { best } else { unknown };
         }
         // Each IUPAC letter represents a four-bit set. Pool equally frequent
@@ -76,6 +85,9 @@ impl Consensus {
         }
         ranked[14].0 += total - known - if self.count_gaps { gaps } else { 0 };
         ranked.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
+        if let Some(call) = gap_call(ranked[0].0) {
+            return call;
+        }
         let (mut sum, mut mask) = (0, 0);
         for (i, &(count, bits)) in ranked.iter().enumerate() {
             if count == 0 {

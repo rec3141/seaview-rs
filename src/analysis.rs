@@ -70,7 +70,9 @@ impl Alignment {
             }
             m.header.push_str(&other.meta.header)
         }
-        m.trees.extend(other.meta.trees);
+        for (name, tree) in other.meta.trees {
+            m.add_tree(name, tree);
+        }
         Ok(())
     }
 
@@ -121,14 +123,11 @@ impl Alignment {
         for (i, r) in self.rows.iter().enumerate() {
             let mut gc = 0;
             let mut count = 0;
-            let mut gaps = 0;
+            let gaps = r.gaps(w);
             for j in 0..w {
                 let c = at(i, j);
                 if valid(c) {
                     count += 1
-                }
-                if c == b'-' {
-                    gaps += 1
                 }
                 if matches!(c, b'G' | b'C') {
                     gc += 1

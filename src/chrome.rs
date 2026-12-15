@@ -640,6 +640,9 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                             .clicked()
                         {
                             a.prefs.colors = Colors::Residue;
+                            if a.reference.is_some() {
+                                a.next = Some(Reference);
+                            }
                         }
                     }
                     ui.separator();
@@ -711,8 +714,9 @@ fn zoom(ui: &mut Ui, z: &mut f32, max: f32) {
 
 fn inspector(ui: &mut Ui, a: &mut App, p: &Palette) {
     let row = &a.a.rows[a.row];
-    let total = row.seq.len();
-    let gaps = row.seq.iter().filter(|&&b| b == b'-').count();
+    let editable = a.reference.is_none() && a.nucleotide.is_none() && !a.busy();
+    let total = a.sites.len();
+    let gaps = row.gaps(total);
     let line = |ui: &mut Ui, name: &str, value: String| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(name).color(p.muted));
@@ -725,7 +729,7 @@ fn inspector(ui: &mut Ui, a: &mut App, p: &Palette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Sequence").size(16.).strong());
         ui.with_layout(Layout::right_to_left(eframe::egui::Align::Center), |ui| {
-            if a.reference.is_none() && ui.small_button("Edit").clicked() {
+            if editable && ui.small_button("Edit").clicked() {
                 a.next = Some(Rename);
             }
         });
@@ -735,7 +739,7 @@ fn inspector(ui: &mut Ui, a: &mut App, p: &Palette) {
     line(
         ui,
         "Gaps",
-        format!("{:.1}%", 100. * gaps as f32 / total as f32),
+        format!("{:.1}%", 100. * gaps as f32 / total.max(1) as f32),
     );
     if !a.a.protein {
         let count = |b| {

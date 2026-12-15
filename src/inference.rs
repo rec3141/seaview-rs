@@ -65,6 +65,23 @@ impl Default for Config {
     }
 }
 impl Config {
+    pub fn validate_rows(self, n: usize) -> Result<()> {
+        if self.replicates > 10000 {
+            return Err("Choose at most 10,000 bootstrap replicates".into());
+        }
+        match self.method {
+            Method::PhyML if n < 4 => Err("PhyML requires at least four sequences".into()),
+            Method::Parsimony if n > 100 => {
+                Err("Select at most 100 rows for stepwise parsimony".into())
+            }
+            _ if self.replicates > 0 && n < 4 => {
+                Err("Bootstrap requires at least four rows".into())
+            }
+            _ if !(2..=500).contains(&n) => Err("Choose 2 to 500 sequences".into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn title(self) -> String {
         let mut name = match self.method {
             Method::NeighborJoining => format!("Neighbor joining · {:?}", self.model),
@@ -230,9 +247,6 @@ pub fn matrix(a: &Alignment, model: Model) -> Result<Vec<Vec<f64>>> {
 }
 
 fn parsimony(a: &Alignment) -> Result<Node> {
-    if a.rows.len() > 100 {
-        return Err("Select at most 100 rows for stepwise parsimony".into());
-    }
     let valid = alphabet(a.protein);
     let width = a.width();
     let states: Vec<Vec<u32>> = a
@@ -322,9 +336,6 @@ fn parsimony(a: &Alignment) -> Result<Node> {
 }
 
 fn phyml(a: &Alignment, c: Config) -> Result<Node> {
-    if a.rows.len() < 4 {
-        return Err("PhyML requires at least four sequences".into());
-    }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let width = a.width();
     let mut input = format!("{} {width}\n", a.rows.len());
@@ -483,12 +494,7 @@ pub fn infer(a: &Alignment, c: Config) -> Result<Node> {
 }
 pub fn infer_with(a: &Alignment, c: Config, progress: impl Fn(usize) -> bool) -> Result<Node> {
     let n = a.rows.len();
-    if !(2..=500).contains(&n) {
-        return Err("Choose 2 to 500 sequences".into());
-    }
-    if c.replicates > 10000 || c.replicates > 0 && n < 4 {
-        return Err("Bootstrap requires at least four rows and at most 10,000 replicates".into());
-    }
+    c.validate_rows(n)?;
     let ids: HashMap<_, _> = a
         .rows
         .iter()

@@ -12,6 +12,7 @@ impl Options {
         &mut self,
         ctx: &Context,
         protein: bool,
+        total: usize,
         selected: usize,
         marked: usize,
     ) -> Option<bool> {
@@ -27,7 +28,7 @@ impl Options {
                     .corner_radius(14.),
             )
             .show(ctx, |ui| {
-                self.controls(ui, protein, selected, marked, &mut run)
+                self.controls(ui, protein, total, selected, marked, &mut run)
             });
         if modal.should_close() {
             Some(false)
@@ -40,6 +41,7 @@ impl Options {
         &mut self,
         ui: &mut Ui,
         protein: bool,
+        total: usize,
         selected: usize,
         marked: usize,
         run: &mut Option<bool>,
@@ -123,6 +125,7 @@ impl Options {
             }
         });
         if c.replicates > 0 {
+            c.alrt = false;
             ui.horizontal(|ui| {
                 ui.label("Seed");
                 ui.add(DragValue::new(&mut c.seed));
@@ -133,9 +136,11 @@ impl Options {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            let ok =
-                (!self.rows || selected >= 2) && (!self.rows || c.replicates == 0 || selected >= 4);
-            if ui.add_enabled(ok, Button::new("Build tree")).clicked() {
+            let valid = c.validate_rows(if self.rows { selected } else { total });
+            if ui
+                .add_enabled(valid.is_ok(), Button::new("Build tree"))
+                .clicked()
+            {
                 if c.method == Method::PhyML && seaview::helpers::Helper::Phyml.find().is_none() {
                     self.helpers = true
                 } else {
@@ -145,8 +150,8 @@ impl Options {
             if ui.button("Cancel").clicked() {
                 *run = Some(false)
             }
-            if !ok {
-                ui.label("Select more rows or use the full alignment.");
+            if let Err(reason) = valid {
+                ui.label(reason);
             }
         });
     }

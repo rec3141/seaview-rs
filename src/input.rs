@@ -25,6 +25,9 @@ impl Default for State {
 }
 
 pub(super) fn previous(seq: &[u8], end: usize, query: &str, skip_gaps: bool) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
     let mut indices = vec![];
     let mut chars = vec![];
     for (i, &c) in seq.iter().enumerate() {
@@ -212,6 +215,27 @@ impl App {
     }
     fn key_input(&mut self, ctx: &Context, key: Key, m: Modifiers, typing: bool) -> Result<bool> {
         if let Some(action) = self.prefs.keys.action(key, m)
+            && (self.tab == Tab::Alignment
+                || !matches!(
+                    action,
+                    Action::Back
+                        | Action::Gap
+                        | Action::OtherBack
+                        | Action::OtherGap
+                        | Action::Up
+                        | Action::Down
+                        | Action::Rename
+                        | Action::Typing
+                        | Action::Organize
+                        | Action::Scroll(_)
+                        | Action::Duplicate
+                        | Action::Reference
+                        | Action::SelectAll
+                        | Action::Copy
+                        | Action::Find
+                        | Action::Again(_)
+                        | Action::Jump
+                ))
             && (!typing
                 || (m.command
                     && matches!(

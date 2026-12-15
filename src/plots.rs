@@ -433,11 +433,13 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
         && !a.busy()
     {
         let toggle = ui.input(|i| i.modifiers.command) && !a.standalone;
-        let tool = choice.unwrap_or(if toggle || tip && a.view.tool == Tool::Rotate {
-            Tool::Select
-        } else {
-            a.view.tool
-        });
+        let tool = choice.unwrap_or(
+            if toggle || tip && matches!(a.view.tool, Tool::Rotate | Tool::Focus) {
+                Tool::Select
+            } else {
+                a.view.tool
+            },
+        );
         let root = a.tree.as_mut().unwrap();
         match tool {
             Tool::Focus => a.view.focus = path,

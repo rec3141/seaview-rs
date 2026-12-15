@@ -119,6 +119,15 @@ impl Binary {
     }
 }
 
+fn search_path(name: &str, path: &std::ffi::OsStr, fallback: &[&str]) -> Option<PathBuf> {
+    let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(path)
+        .chain(fallback.iter().map(PathBuf::from))
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(&file))
+        .find(|p| executable(p))
+}
+
 impl Helper {
     pub const ALL: [Self; 4] = [
         Self::Aligner(Tool::Clustal),
@@ -141,12 +150,15 @@ impl Helper {
     fn active(self, root: &Path) -> PathBuf {
         root.join(format!("{}.active", self.name()))
     }
-    fn managed(self, root: &Path) -> Option<Binary> {
+    fn active_dir(self, root: &Path) -> Option<PathBuf> {
         let id = fs::read_to_string(self.active(root)).ok()?;
         if !id.starts_with("tool-") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
             return None;
         }
-        let path = root.join(id).join("env/bin").join(self.name());
+        Some(root.join(id))
+    }
+    fn managed(self, root: &Path) -> Option<Binary> {
+        let path = self.active_dir(root)?.join("env/bin").join(self.name());
         executable(&path).then_some(Binary {
             path,
             managed: true,
@@ -157,17 +169,15 @@ impl Helper {
             return Some(binary);
         }
         let path = env::var_os("PATH").unwrap_or_default();
-        ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
-            .into_iter()
-            .map(PathBuf::from)
-            .chain(env::split_paths(&path))
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join(self.name()))
-            .find(|p| executable(p))
-            .map(|path| Binary {
-                path,
-                managed: false,
-            })
+        search_path(
+            self.name(),
+            &path,
+            &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"],
+        )
+        .map(|path| Binary {
+            path,
+            managed: false,
+        })
     }
     pub(crate) fn command(self) -> Result<Command> {
         self.find().map(|b| b.command()).ok_or_else(|| {
@@ -287,8 +297,15 @@ impl Installer {
                 "https://github.com/mamba-org/micromamba-releases/releases/download/{VERSION}/micromamba-{}",
                 platform.name
             );
+            let system = Path::new("/usr/bin/curl");
+            let curl = if executable(system) {
+                system.to_owned()
+            } else {
+                search_path("curl", &env::var_os("PATH").unwrap_or_default(), &[])
+                    .ok_or("The helper installer needs curl on PATH")?
+            };
             checked(
-                Command::new("/usr/bin/curl")
+                Command::new(curl)
                     .args([
                         "-q",
                         "--proto",
@@ -353,8 +370,22 @@ impl Installer {
         };
         helper.verify(&binary)?;
         let id = dir.path().file_name().unwrap().to_str().unwrap();
+        fs::write(dir.path().join(".seaview-helper"), helper.name()).map_err(io_error)?;
+        let previous = helper.active_dir(&self.root);
         crate::write_file(&helper.active(&self.root), id)?;
         let _ = dir.keep();
+        // Only retire a prefix owned by this installer after a verified replacement is active.
+        if let Some(old) = previous
+            && fs::read_to_string(old.join(".seaview-helper"))
+                .as_deref()
+                .ok()
+                == Some(helper.name())
+            && !Helper::ALL
+                .iter()
+                .any(|h| h.active_dir(&self.root).as_ref() == Some(&old))
+        {
+            let _ = fs::remove_dir_all(old);
+        }
         Ok(binary)
     }
 }
@@ -397,6 +428,25 @@ mod tests {
         assert!(!matches_digest(temp.path(), expected));
     }
 
+    #[test]
+    fn active_path_precedes_fallback_locations() {
+        let primary = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let file = format!("tool{}", env::consts::EXE_SUFFIX);
+        let path = primary.path().as_os_str();
+        let dirs = [fallback.path().to_str().unwrap()];
+        for dir in [&fallback, &primary] {
+            let target = dir.path().join(&file);
+            fs::write(&target, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            assert_eq!(search_path("tool", path, &dirs), Some(target));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn only_activate_verified_installs_and_keep_them_on_failure() {
@@ -431,6 +481,10 @@ chmod +x "$2/bin/muscle"
         stub("3.8");
         assert!(setup.install(h).is_err());
         assert_eq!(h.managed(root.path()).unwrap().path, installed.path);
+        stub("5.4");
+        let replacement = setup.install(h).unwrap();
+        assert!(replacement.path.is_file());
+        assert!(!installed.path.exists());
         fs::write(h.active(root.path()), "tool-../../elsewhere").unwrap();
         assert!(h.managed(root.path()).is_none());
     }

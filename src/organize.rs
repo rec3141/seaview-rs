@@ -87,16 +87,28 @@ pub fn show(ctx: &Context, a: &mut App, editor: &mut Editor) -> bool {
                                 _ => m.tracks[name].clone(),
                             };
                         }
-                        if kind != Track && ui.small_button("Select").clicked() {
+                        let (members, limit) = match kind {
+                            Sites => (&m.sites[name], a.sites.len()),
+                            Group => (&m.groups[name], a.a.rows.len()),
+                            _ => return,
+                        };
+                        let first = members.first().copied().filter(|&i| i < limit);
+                        if ui
+                            .add_enabled(first.is_some(), Button::new("Select").small())
+                            .clicked()
+                            && let Some(first) = first
+                        {
+                            let valid =
+                                members.iter().copied().take_while(|&i| i < limit).collect();
                             if kind == Sites {
                                 a.range = None;
                                 a.input.column_anchor = None;
-                                a.mask = m.sites[name].clone();
-                                a.col = a.mask[0]
+                                a.mask = valid;
+                                a.col = first;
                             } else {
-                                a.selection = m.groups[name].clone();
-                                a.row = a.selection[0];
-                                a.anchor = a.row
+                                a.selection = valid;
+                                a.row = first;
+                                a.anchor = first;
                             }
                             a.reveal = true;
                             done = true

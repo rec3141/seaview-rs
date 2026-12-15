@@ -1,16 +1,23 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if (( $# > 1 )) || [[ $# == 1 && $1 != --universal ]]; then
+    echo "Usage: $0 [--universal]" >&2
+    exit 2
+fi
 if [[ $(uname -s) != Darwin ]]; then
     echo 'Building the macOS bundle requires macOS and Xcode Command Line Tools.' >&2
     exit 1
 fi
 export MACOSX_DEPLOYMENT_TARGET=12.0
 export CARGO_TARGET_DIR="$PWD/target"
-app="$PWD/dist/SeaView.app"
+mkdir -p "$PWD/dist"
+stage=$(mktemp -d "$PWD/dist/.seaview-build.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/SeaView.app"
 resources="$app/Contents/Resources"
 exe="$app/Contents/MacOS/SeaView"
-icons="$PWD/target/SeaView.iconset"
+icons="$stage/SeaView.iconset"
 mkdir -p "$resources" "$(dirname "$exe")" "$icons"
 cp assets/Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
@@ -32,13 +39,18 @@ else
 fi
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose "$app"
-"$exe" convert examples/example.nxs target/roundtrip.nxs
-"$exe" tree target/roundtrip.nxs target/roundtrip.nwk
-test -s target/roundtrip.nwk
-"$exe" bionj target/roundtrip.nxs target/bionj.nwk
-"$exe" circular target/bionj.nwk target/circular.pdf
-"$exe" draw target/bionj.nwk target/rectangular.svg
-test -s target/circular.pdf
-test -s target/rectangular.svg
-ditto -c -k --keepParent "$app" "$PWD/dist/SeaView-macOS.zip"
-echo "Built $app"
+"$exe" convert examples/example.nxs "$stage/roundtrip.nxs"
+"$exe" tree "$stage/roundtrip.nxs" "$stage/roundtrip.nwk"
+test -s "$stage/roundtrip.nwk"
+"$exe" bionj "$stage/roundtrip.nxs" "$stage/bionj.nwk"
+"$exe" circular "$stage/bionj.nwk" "$stage/circular.pdf"
+"$exe" draw "$stage/bionj.nwk" "$stage/rectangular.svg"
+test -s "$stage/circular.pdf"
+test -s "$stage/rectangular.svg"
+ditto -c -k --keepParent "$app" "$stage/SeaView-macOS.zip"
+if [[ -e dist/SeaView.app ]]; then
+    mv dist/SeaView.app "$stage/previous.app"
+fi
+mv "$app" dist/SeaView.app
+mv "$stage/SeaView-macOS.zip" dist/SeaView-macOS.zip
+echo "Built $PWD/dist/SeaView.app"

@@ -155,6 +155,9 @@ impl Bindings {
         self.overrides[index].unwrap_or(CUSTOM[index].2)
     }
     pub fn action(&self, key: Key, m: Modifiers) -> Option<Action> {
+        if m.ctrl && (!m.command || cfg!(target_os = "macos")) {
+            return None;
+        }
         let chord = Chord::new(key, m);
         if let Some(i) = (0..CUSTOM.len()).find(|&i| self.chord(i) == chord) {
             return Some(CUSTOM[i].1);
@@ -424,7 +427,7 @@ impl Editor {
         if let Some((key, mods)) = event {
             self.cancel();
             if key != Key::Escape {
-                self.notice = if mods.ctrl && !mods.command {
+                self.notice = if mods.ctrl && (!mods.command || cfg!(target_os = "macos")) {
                     Some("Use Command for Mac shortcuts.".into())
                 } else {
                     bindings.assign(slot, Chord::new(key, mods)).err()

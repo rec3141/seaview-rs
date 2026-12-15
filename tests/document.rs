@@ -109,3 +109,107 @@ fn residue_edits_keep_vendor_and_translation_blocks() {
     assert_eq!(parse(&out).unwrap().0, a);
     assert_eq!(a.meta.trees[0], ("a=b".into(), "('a one',(b,c));".into()));
 }
+
+#[test]
+fn nexus_positions_are_distinct_from_quoted_numeric_taxa() {
+    let mut a = parse(">2\nACGT\n>1\nAGGT\n>1-2\nAAGT").unwrap().0;
+    a.meta.groups.insert("first".into(), vec![0]);
+    a.meta.groups.insert("two".into(), vec![0, 1]);
+    a.rows[1].note = "second row".into();
+    let text = encode(&a, Format::Nexus).unwrap();
+    assert_eq!(parse(&text).unwrap().0, a);
+    let named = text
+        .replace("'first' = 1;", "'first' = '2';")
+        .replace("'two' = 1-2;", "'two' = '2' '1';")
+        .replace("TEXT TAXON=2 ", "TEXT TAXON='1' ");
+    assert_eq!(parse(&named).unwrap().0, a);
+}
+
+#[test]
+fn nexus_residue_edits_use_declared_gap_character() {
+    for gap in ['.', '~'] {
+        let input = format!(
+            "#NEXUS\nBEGIN DATA; DIMENSIONS NTAX=2 NCHAR=3; FORMAT DATATYPE=DNA GAP={gap}; MATRIX\na A{gap}G\nb TTT\n; END;"
+        );
+        let (mut doc, fmt) = parse(&input).unwrap();
+        doc.rows[1].seq[2] = b'-';
+        let saved = encode(&doc, fmt).unwrap();
+        assert!(saved.contains(&format!("GAP={gap}")));
+        assert!(saved.contains(&format!("'a' A{gap}G")), "{saved}");
+        assert!(saved.contains(&format!("'b' TT{gap}")));
+        assert_eq!(parse(&saved).unwrap().0, doc);
+    }
+}
+
+#[test]
+fn concatenation_keeps_distinct_tree_names_and_notes() {
+    let mut a = parse(">a note\nAC\n>b\nAT").unwrap().0;
+    a.meta.add_tree("Tree 1".into(), "(a,b);".into());
+    let mut b = a.clone();
+    b.meta.trees[0].1 = "(b,a);".into();
+    a.concatenate(b, "part").unwrap();
+    assert_eq!(a.rows[0].note, "note\nnote");
+    assert_eq!(a.meta.trees.len(), 2);
+    assert_ne!(a.meta.trees[0].0, a.meta.trees[1].0);
+    assert_eq!(parse(&encode(&a, Format::Nexus).unwrap()).unwrap().0, a);
+}
+
+#[test]
+fn ragged_gap_counts_include_implicit_tails() {
+    let a = parse(">short\nA-CG\n>long\nACGTACGT").unwrap().0;
+    assert_eq!(a.rows[0].gaps(a.width()), 5);
+    assert!(a.report().contains("short\t3\t5\t0"));
+}
+
+#[test]
+fn nexus_taxa_rebuild_after_edits_and_reordered_interleaving() {
+    let text = "#NEXUS
+BEGIN TAXA; DIMENSIONS NTAX=3; TAXLABELS [source note] 'a one' beta gamma; END;
+BEGIN CHARACTERS; DIMENSIONS NCHAR=4; FORMAT DATATYPE=DNA INTERLEAVE; MATRIX
+'a one' AA
+beta CC
+gamma GG
+
+gamma TT
+'a one' AC
+beta GT
+; END;";
+    let (mut a, fmt) = parse(text).unwrap();
+    assert_eq!(
+        a.rows.iter().map(|r| r.text()).collect::<Vec<_>>(),
+        ["AAAC", "CCGT", "GGTT"]
+    );
+    assert_eq!(encode(&a, fmt).unwrap(), text);
+    a.rows.remove(1);
+    a.rows[0].name = "renamed".into();
+    let output = encode(&a, fmt).unwrap();
+    assert!(output.contains("NTAX=2"));
+    assert!(output.contains("[source note]"));
+    assert!(!output.contains("TAXLABELS") && !output.contains("beta"));
+    assert_eq!(parse(&output).unwrap().0, a);
+    assert!(parse(&text.replace("beta GT", "gamma GT")).is_err());
+    assert!(seaview::metadata::positions(".", 0).is_err());
+}
+
+#[test]
+fn cli_subcommands_take_priority_over_names_in_current_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |cmd: &str, input: &str, out: &str| {
+        std::fs::write(dir.path().join(cmd), "unrelated").unwrap();
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_seaview"))
+            .current_dir(dir.path())
+            .args([cmd, input, out])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::fs::read_to_string(dir.path().join(out)).unwrap()
+    };
+    std::fs::write(dir.path().join("input"), ">a\nACGT\n>b\nACCT\n>c\nACTT").unwrap();
+    assert!(run("stats", "input", "out.tsv").contains("a\tb"));
+    assert!(run("tree", "input", "out.nwk").trim_end().ends_with(';'));
+    assert!(run("draw", "out.nwk", "out.SVG").contains("<svg"));
+}

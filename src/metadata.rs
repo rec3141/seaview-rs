@@ -13,7 +13,7 @@ pub struct Metadata {
     pub extra: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, Default)]
-pub struct Source(pub Option<(Format, Arc<str>)>);
+pub struct Source(pub Option<(Format, Arc<str>, char)>);
 // The source text is a serialization cache, independent of the editable document.
 impl PartialEq for Source {
     fn eq(&self, _: &Self) -> bool {
@@ -26,7 +26,7 @@ pub fn positions(s: &str, n: usize) -> Result<Vec<usize>> {
     let mut out = vec![];
     let number = |x: &str| {
         if x == "." {
-            Some(n)
+            (n > 0).then_some(n)
         } else {
             x.parse::<usize>().ok().filter(|&i| i > 0 && i <= n)
         }
@@ -95,6 +95,15 @@ pub fn remap(sets: &mut Sets, order: &[Option<usize>]) {
     })
 }
 impl Metadata {
+    pub fn add_tree(&mut self, name: String, tree: String) {
+        let mut unique = name.clone();
+        let mut suffix = 2;
+        while self.trees.iter().any(|(other, _)| *other == unique) {
+            unique = format!("{name} ({suffix})");
+            suffix += 1;
+        }
+        self.trees.push((unique, tree));
+    }
     pub fn columns(&mut self, order: &[Option<usize>]) {
         remap(&mut self.sites, order);
         for text in self.tracks.values_mut() {
@@ -252,13 +261,15 @@ pub fn read_mase(input: &str, a: &mut Alignment) -> Result<()> {
     Ok(())
 }
 
-fn words(mut text: &str) -> Vec<String> {
+fn words(mut text: &str) -> (Vec<String>, Vec<bool>) {
     let mut out = vec![];
+    let mut quoted = vec![];
     loop {
         text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '=' || c == ',');
         if text.is_empty() {
-            return out;
+            return (out, quoted);
         }
+        quoted.push(text.starts_with('\''));
         if let Some(rest) = text.strip_prefix('\'') {
             text = rest;
             let mut word = String::new();
@@ -328,13 +339,20 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                     .next()
                     .unwrap_or("")
                     .to_ascii_uppercase();
+                let matrix_command = match block.as_str() {
+                    "DATA" | "CHARACTERS" => matches!(
+                        key.as_str(),
+                        "DIMENSIONS" | "FORMAT" | "MATRIX" | "TAXLABELS"
+                    ),
+                    "TAXA" => matches!(key.as_str(), "DIMENSIONS" | "TAXLABELS"),
+                    _ => false,
+                };
                 if key == "BEGIN"
                     || key == "END"
                     || key == "ENDBLOCK"
                     || matches!(block.as_str(), "SETS" | "ASSUMPTIONS" | "NOTES" | "SEAVIEW")
                         && matches!(key.as_str(), "TEXT" | "TAXSET" | "CHARSET")
-                    || matches!(block.as_str(), "DATA" | "CHARACTERS")
-                        && matches!(key.as_str(), "DIMENSIONS" | "FORMAT" | "MATRIX")
+                    || matrix_command
                 {
                     for note in &comments {
                         m.extra.push((String::new(), note.to_string()))
@@ -357,29 +375,35 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                     block.clear();
                     continue;
                 }
-                if matches!(block.as_str(), "DATA" | "CHARACTERS")
-                    && matches!(key.as_str(), "DIMENSIONS" | "FORMAT" | "MATRIX")
-                {
+                if matrix_command {
                     continue;
                 }
-                let w = words(&clean);
+                let (w, quoted) = words(&clean);
                 match (block.as_str(), key.as_str()) {
                     ("SETS" | "ASSUMPTIONS", "CHARSET" | "TAXSET") if w.len() > 2 => {
                         let site = key == "CHARSET";
-                        let values = w[2..]
-                            .iter()
-                            .map(|s| {
-                                if !site && let Some(i) = a.rows.iter().position(|r| r.name == *s) {
-                                    (i + 1).to_string()
-                                } else {
-                                    s.clone()
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        if let Ok(v) = positions(&values, if site { width } else { a.rows.len() }) {
+                        // Quoted numeric taxon labels are names. Bare numbers and ranges are indices.
+                        let mut members = Vec::new();
+                        let complete = w[2..].iter().zip(&quoted[2..]).all(|(s, &literal)| {
+                            if (site || !literal)
+                                && let Ok(v) = positions(s, if site { width } else { a.rows.len() })
+                            {
+                                members.extend(v);
+                                true
+                            } else if !site
+                                && let Some(i) = a.rows.iter().position(|r| r.name == *s)
+                            {
+                                members.push(i);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if complete {
+                            members.sort_unstable();
+                            members.dedup();
                             (if site { &mut m.sites } else { &mut m.groups })
-                                .insert(w[1].clone(), v);
+                                .insert(w[1].clone(), members);
                             continue;
                         }
                     }
@@ -388,10 +412,11 @@ pub fn read_nexus(input: &str, a: &mut Alignment) {
                             && w[1].eq_ignore_ascii_case("TAXON")
                             && w[3].eq_ignore_ascii_case("TEXT") =>
                     {
-                        let idx = w[2]
-                            .parse::<usize>()
-                            .ok()
+                        let idx = (!quoted[2])
+                            .then(|| w[2].parse::<usize>().ok())
+                            .flatten()
                             .and_then(|n| n.checked_sub(1))
+                            .filter(|&i| i < a.rows.len())
                             .or_else(|| a.rows.iter().position(|r| r.name == w[2]));
                         if let Some(r) = idx.and_then(|i| a.rows.get_mut(i)) {
                             if !r.note.is_empty() {

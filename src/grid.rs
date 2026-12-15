@@ -110,7 +110,12 @@ fn pointer(ui: &mut Ui, a: &mut App, area: Rect, grid: Rect, overview: Rect, cel
             if names.contains(p) && a.selection.contains(&i) && editable {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab)
             }
-            if header.contains(p) && a.range.is_some_and(|(l, h)| j == l || j == h) {
+            if header.contains(p)
+                && (a.range.is_some_and(|(l, h)| j == l || j == h)
+                    || a.mask.binary_search(&j).is_ok_and(|k| {
+                        k == 0 || a.mask[k - 1] + 1 != j || a.mask.get(k + 1) != Some(&(j + 1))
+                    }))
+            {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal)
             }
             if (names.contains(p) || grid.contains(p))
@@ -227,9 +232,11 @@ fn pointer(ui: &mut Ui, a: &mut App, area: Rect, grid: Rect, overview: Rect, cel
                 }
             } else if names.contains(start) {
                 if response.clicked() {
-                    row_click(a, i, mods);
                     if response.double_clicked() && editable {
+                        a.select(i, Modifiers::NONE);
                         a.next = Some(Action::Rename)
+                    } else {
+                        row_click(a, i, mods);
                     }
                 } else if editable && a.selection.contains(&i) && !mods.shift && !mods.command {
                     a.input.drag = Some(Drag::Move(i))

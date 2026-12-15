@@ -183,3 +183,20 @@ fn ambiguity_rich_iupac_files_can_use_nucleotide_palettes() {
     assert!(parse(">protein\nMACGTRYSWKMBDHVNPE").unwrap().0.protein);
     assert!(parse(">peptide\nMKWV").unwrap().0.protein);
 }
+
+#[test]
+fn counted_gap_ties_are_unresolved() {
+    use seaview::consensus::Consensus;
+    let mut c = Consensus {
+        threshold: 50,
+        count_gaps: true,
+        iupac: false,
+    };
+    let mut a = parse(">a\nATR\n>b\nAUR\n>c\n---\n>d\n-T-").unwrap().0;
+    a.protein = false;
+    assert_eq!(a.consensus_row(&[0, 1, 2, 3], c).text(), "NT-");
+    c.iupac = true;
+    assert_eq!(a.consensus_row(&[0, 1, 2, 3], c).text(), "NTN");
+    a.protein = true;
+    assert_eq!(a.consensus_row(&[0, 1, 2, 3], c).text(), "XTX");
+}

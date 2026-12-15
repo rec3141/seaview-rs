@@ -146,3 +146,22 @@ fn bionj_additive_distances() {
         }
     }
 }
+
+#[test]
+fn row_limits_are_shared_by_dialog_and_inference() {
+    use seaview::inference::{Config, Method};
+    let mut c = Config::default();
+    assert!(c.validate_rows(2).is_ok());
+    assert!(c.validate_rows(501).is_err());
+    c.replicates = 100;
+    assert!(c.validate_rows(3).is_err());
+    assert!(c.validate_rows(4).is_ok());
+    c.replicates = 0;
+    c.method = Method::PhyML;
+    assert!(c.validate_rows(1).unwrap_err().contains("four"));
+    assert!(c.validate_rows(3).is_err());
+    assert!(c.validate_rows(4).is_ok());
+    c.method = Method::Parsimony;
+    assert!(c.validate_rows(100).is_ok());
+    assert!(c.validate_rows(101).is_err());
+}

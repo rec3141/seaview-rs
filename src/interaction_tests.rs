@@ -364,3 +364,183 @@ fn native_menu_undo_targets_a_focused_text_field() {
     draw_frame(&ctx, &mut a, vec![], Some(Action::Redo));
     assert_eq!(a.query, "CG");
 }
+
+#[test]
+fn exports_keep_full_alignment_and_tree_destinations_separate() {
+    let (ctx, mut app) = demo();
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("original.fa");
+    let saved = tmp.path().join("document.fa");
+    let tree = tmp.path().join("tree.nwk");
+    for p in [&source, &saved, &tree] {
+        std::fs::write(p, "data").unwrap();
+    }
+    app.source = Some(source.clone());
+    app.saved = Some(saved.clone());
+    assert_eq!(app.check_destination(&source, false), Ok(true));
+    assert_eq!(app.check_destination(&saved, false), Ok(false));
+    assert!(app.check_destination(&source, true).is_err());
+    assert!(app.check_destination(&saved, true).is_err());
+    assert!(
+        app.check_destination(&tmp.path().join("subset.fa"), true)
+            .is_ok()
+    );
+    app.act(&ctx, Action::Protein(0)).unwrap();
+    std::fs::create_dir(tmp.path().join("dir")).unwrap();
+    assert!(
+        app.check_destination(&tmp.path().join("dir/../document.fa"), false)
+            .is_err()
+    );
+    app.act(&ctx, Action::Protein(0)).unwrap();
+    app.saved_tree = Some(tree.clone());
+    assert!(app.check_destination(&tree, false).is_err());
+    app.tab = Tab::Tree;
+    assert!(app.check_destination(&saved, false).is_err());
+    assert!(app.check_destination(&source, false).is_err());
+    assert!(app.check_destination(&tree, false).is_ok());
+}
+
+#[test]
+fn annotation_exports_preserve_the_document_and_undo_state() {
+    let (_, mut app) = demo();
+    app.change(|a| {
+        a.a.rows[0].note = "first\nsecond".into();
+        Ok(())
+    })
+    .unwrap();
+    for fmt in [Format::Fasta, Format::Phylip, Format::Msf, Format::Clustal] {
+        assert!(fmt.loses_annotations(&app.a, false));
+        app.record_save(format!("copy.{}", fmt.ext()).into(), true);
+        assert!(app.dirty);
+        assert!(!app.undo[0].dirty);
+        assert!(app.saved.is_none());
+        assert_eq!(app.name, "demo");
+    }
+    app.a.rows[0].note = "first".into();
+    assert!(!Format::Fasta.loses_annotations(&app.a, false));
+    assert!(Format::Fasta.loses_annotations(&app.a, true));
+    app.a.meta.sites.insert("start".into(), vec![0]);
+    assert!(Format::Fasta.loses_annotations(&app.a, false));
+    assert!(!Format::Nexus.loses_annotations(&app.a, false));
+    app.record_save("full.nxs".into(), false);
+    assert!(!app.dirty && app.undo[0].dirty);
+    assert_eq!(app.name, "full.nxs");
+    app.record_save("copy.fa".into(), true);
+    assert_eq!(app.saved.as_deref(), Some(Path::new("full.nxs")));
+}
+
+#[test]
+fn appending_preserves_types_and_document_metadata() {
+    let (_, mut app) = demo();
+    let original = app.a.clone();
+    assert!(app.paste(">protein\nMLEFPQ").is_err());
+    assert_eq!(app.a, original);
+    assert!(!app.dirty);
+    let mut source = original.clone();
+    source.meta.groups.insert("subset".into(), vec![1, 2]);
+    app.append_rows(source.clone()).unwrap();
+    let mut tab = app.new_tab();
+    tab.document(app.created.take().unwrap(), "Untitled".into());
+    assert_eq!(tab.a, source);
+    assert_eq!(tab.status, "New alignment");
+    assert_eq!(app.a, original);
+    assert!(!app.can_undo());
+}
+
+#[test]
+fn native_quit_reaches_workspace_with_modal_open() {
+    let (ctx, mut app) = demo();
+    app.dialog = Some(Dialog::Help(String::new(), false));
+    let output = ctx.run(RawInput::default(), |ctx| app.draw(ctx, Some(Action::Quit)));
+    assert!(
+        output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Close))
+    );
+}
+
+#[test]
+fn selected_input_follows_document_order() {
+    let (_, mut app) = demo();
+    app.selection = vec![2, 0, 1];
+    assert_eq!(app.ordered_selection(), [0, 1, 2]);
+    let selected = app.subset();
+    app.selection.sort_unstable();
+    assert_eq!(app.subset(), selected);
+}
+
+#[test]
+fn unsuccessful_or_unchanged_alignment_keeps_tree_edits() {
+    let (ctx, mut app) = demo();
+    let tree = tree::parse("(one,two,three,four);").unwrap();
+    app.tree = Some(tree.clone());
+    app.tree_dirty = true;
+    let mut changed = app.a.clone();
+    changed.rows[0].seq.push(b'-');
+    for result in [
+        Err("job failed".into()),
+        Ok(Output::Alignment(app.a.clone())),
+        Ok(Output::Alignment(changed)),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        app.job = Some(rx);
+        tx.send(result).unwrap();
+        app.poll(&ctx);
+        assert_eq!(app.tree_dirty, !app.dirty);
+        if !app.dirty {
+            assert_eq!(app.tree.as_ref(), Some(&tree));
+        }
+    }
+    assert!(app.dirty && app.tree.is_none());
+}
+
+#[test]
+fn standalone_tab_can_open_settings_without_an_alignment() {
+    let (ctx, app) = demo();
+    let mut tree = app.new_tab();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.nwk");
+    std::fs::write(&path, "(one,two);").unwrap();
+    tree.load(&path).unwrap();
+    frame(&ctx, &mut tree, vec![]);
+    draw_frame(
+        &ctx,
+        &mut tree,
+        vec![],
+        Some(Action::Settings(Section::Consensus)),
+    );
+    frame(&ctx, &mut tree, vec![]);
+    assert!(tree.dialog.is_some());
+}
+
+#[test]
+fn classic_double_click_edits_the_clicked_name() {
+    let (ctx, mut a) = demo();
+    a.prefs.keys.classic = true;
+    let name = pos2(45., 115.);
+    gesture(&ctx, &mut a, name, name);
+    gesture(&ctx, &mut a, name, name);
+    assert!(matches!(a.next, Some(Action::Rename)));
+    assert_eq!(a.row, 1);
+    assert!(a.selection.contains(&1));
+}
+
+#[test]
+fn editing_keys_respect_view_and_control_modifiers() {
+    let (ctx, mut a) = demo();
+    let original = a.a.clone();
+    frame(&ctx, &mut a, vec![key(Key::Minus, Modifiers::CTRL)]);
+    assert_eq!(a.a, original);
+    a.tab = Tab::Dot;
+    frame(
+        &ctx,
+        &mut a,
+        vec![
+            key(Key::Minus, Modifiers::NONE),
+            key(Key::F2, Modifiers::NONE),
+        ],
+    );
+    assert_eq!(a.a, original);
+    assert!(a.dialog.is_none() && !a.error);
+}

@@ -28,6 +28,9 @@ impl Row {
             seq: vec![],
         }
     }
+    pub fn gaps(&self, width: usize) -> usize {
+        width.saturating_sub(self.seq.len()) + self.seq.iter().filter(|&&b| b == b'-').count()
+    }
     pub fn at(&self, col: usize) -> u8 {
         self.seq
             .get(col)

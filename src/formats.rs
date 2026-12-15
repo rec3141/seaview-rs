@@ -1,5 +1,5 @@
 use crate::{Alignment, Result, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -20,6 +20,20 @@ impl Format {
         Self::Mase,
         Self::Msf,
     ];
+    pub fn loses_annotations(self, a: &Alignment, full_header: bool) -> bool {
+        match self {
+            Self::Nexus => false,
+            Self::Mase => !a.meta.extra.is_empty(),
+            Self::Fasta => {
+                a.meta != Default::default()
+                    || a.rows.iter().any(|r| {
+                        r.note.contains(['\n', '\r']) || (full_header && !r.note.is_empty())
+                    })
+            }
+            _ => a.meta != Default::default() || a.rows.iter().any(|r| !r.note.is_empty()),
+        }
+    }
+
     pub fn ext(self) -> &'static str {
         match self {
             Self::Fasta => "fasta",
@@ -47,6 +61,7 @@ pub fn parse(input: &str) -> Result<(Alignment, Format)> {
 }
 pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, Format)> {
     let raw = input;
+    let mut gap = '-';
     let input = input.trim_start_matches('\u{feff}').trim();
     let first = input.lines().next().unwrap_or("").to_ascii_uppercase();
     let (rows, kind, fmt) = if first.starts_with('>') {
@@ -70,7 +85,8 @@ pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, 
         }
         (rows, None, Format::Fasta)
     } else if first.starts_with("#NEXUS") {
-        let (rows, kind) = nexus(input)?;
+        let (rows, kind, symbol) = nexus(input)?;
+        gap = symbol;
         (rows, kind, Format::Nexus)
     } else if first.starts_with(';') {
         let mut rows: Vec<Row> = vec![];
@@ -141,7 +157,7 @@ pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, 
         } else {
             crate::metadata::read_mase(input, &mut a)?
         }
-        a.source.0 = Some((fmt, raw.into()));
+        a.source.0 = Some((fmt, raw.into(), gap));
     }
     Ok((a, fmt))
 }
@@ -224,7 +240,39 @@ fn matrix(lines: &[&str], n: usize, w: usize, interleave: bool, fixed: bool) -> 
     Ok(rows)
 }
 
-fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
+fn nexus_interleaved(lines: &[&str], n: usize, width: usize) -> Result<Vec<Row>> {
+    let mut rows = Vec::with_capacity(n);
+    let mut labels = HashMap::new();
+    for (i, line) in lines[..n].iter().enumerate() {
+        let (name, seq) = named(line, false)?;
+        let mut row = Row::new(&name);
+        row.push(seq)?;
+        if labels.insert(name, i).is_some() {
+            return Err("Interleaved NEXUS requires unique taxon labels".into());
+        }
+        rows.push(row);
+    }
+    for block in lines[n..].chunks(n) {
+        let mut seen = HashSet::new();
+        for (position, line) in block.iter().enumerate() {
+            let (name, seq) = named(line, false)?;
+            let (i, part) = match labels.get(&name) {
+                Some(&i) if !seq.is_empty() => (i, seq),
+                _ => (position, *line),
+            };
+            if !seen.insert(i) {
+                return Err("Repeated taxon in NEXUS interleave block".into());
+            }
+            rows[i].push(part)?;
+        }
+    }
+    if rows.iter().any(|r| r.seq.len() != width) {
+        return Err("Matrix does not match declared dimensions".into());
+    }
+    Ok(rows)
+}
+
+fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>, char)> {
     let mut clean = String::new();
     let mut quoted = false;
     let mut depth = 0usize;
@@ -247,6 +295,7 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
     let mut n = 0;
     let mut w = 0;
     let mut interleave = false;
+    let mut gap = '-';
     let mut kind = None;
     let mut rows = vec![];
     let mut block = String::new();
@@ -277,7 +326,7 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
                     _ => return Err("Unsupported NEXUS datatype".into()),
                 };
                 interleave = tokens.contains(&"INTERLEAVE") && value("INTERLEAVE") != Some("NO");
-                let gap = value("GAP").and_then(|v| v.chars().next()).unwrap_or('-');
+                gap = value("GAP").and_then(|v| v.chars().next()).unwrap_or('-');
                 let missing = value("MISSING")
                     .and_then(|v| v.chars().next())
                     .unwrap_or('?');
@@ -300,16 +349,20 @@ fn nexus(input: &str) -> Result<(Vec<Row>, Option<bool>)> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .collect();
-                rows = matrix(&lines, n, w, interleave, false)?;
+                rows = if interleave && lines.len() > n {
+                    nexus_interleaved(&lines, n, w)?
+                } else {
+                    matrix(&lines, n, w, interleave, false)?
+                };
             }
             _ => (),
         }
     }
-    Ok((rows, kind))
+    Ok((rows, kind, gap))
 }
 
 // Keep commands, translations and vendor blocks in their original positions for residue-only edits.
-fn replace_matrix(raw: &str, a: &Alignment) -> Option<String> {
+fn replace_matrix(raw: &str, a: &Alignment, gap: char) -> Option<String> {
     let mut quote = false;
     let mut depth = 0;
     let mut token = None;
@@ -340,13 +393,10 @@ fn replace_matrix(raw: &str, a: &Alignment) -> Option<String> {
                     out.push_str(&notes);
                     let width = a.width();
                     for row in &a.rows {
-                        writeln!(
-                            out,
-                            "  '{}' {:-<width$}",
-                            row.name.replace('\'', "''"),
-                            row.text()
-                        )
-                        .unwrap()
+                        write!(out, "  '{}' ", row.name.replace('\'', "''")).unwrap();
+                        out.extend(row.text().chars().map(|c| if c == '-' { gap } else { c }));
+                        out.extend(std::iter::repeat_n(gap, width - row.seq.len()));
+                        out.push('\n');
                     }
                     out.push_str(&raw[i..]);
                     return Some(out);
@@ -382,7 +432,7 @@ pub fn encode(a: &Alignment, fmt: Format) -> Result<String> {
 }
 pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Result<String> {
     use Format::*;
-    if let Some((f, raw)) = &a.source.0
+    if let Some((f, raw, gap)) = &a.source.0
         && *f == fmt
         && let Ok((original, _)) = parse(raw)
     {
@@ -398,7 +448,7 @@ pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Res
                 .iter()
                 .zip(&original.rows)
                 .all(|(x, y)| x.name == y.name && x.note == y.note)
-            && let Some(updated) = replace_matrix(raw, a)
+            && let Some(updated) = replace_matrix(raw, a, *gap)
             && parse(&updated).is_ok_and(|(check, _)| check == *a)
         {
             return Ok(updated);

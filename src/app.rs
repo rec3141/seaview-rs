@@ -18,6 +18,12 @@ use std::{
     time::Duration,
 };
 
+fn same_path(path: &Path, other: Option<&Path>) -> bool {
+    other.is_some_and(|p| {
+        p == path || matches!((path.canonicalize(), p.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Alignment,
@@ -198,26 +204,41 @@ impl App {
         let loaded = Preferences::load();
         let prefs = loaded.as_ref().copied().unwrap_or_default();
         prefs.theme.apply(ctx);
-        let mut app = Self {
+        let mut app = Self::empty(logo, prefs);
+        app.document(a, "example.nxs".into());
+        app.col = 9;
+        app.message("Example alignment", false);
+        if let Err(e) = loaded {
+            app.message(format!("Using default settings — {e}"), true);
+        }
+        if let Some(p) = path
+            && let Err(e) = app.load(&p)
+        {
+            app.message(e, true);
+        }
+        app
+    }
+    fn empty(logo: TextureHandle, prefs: Preferences) -> Self {
+        Self {
             prefs,
             nucleotide: None,
             reference: None,
-            sites: a.sites_with(prefs.consensus),
-            a,
+            sites: vec![],
+            a: Alignment::default(),
             row: 0,
-            col: 9,
+            col: 0,
             input: Default::default(),
             selection: vec![0],
             range: None,
             mask: vec![],
-            name: "example.nxs".into(),
+            name: String::new(),
             dirty: false,
             tab: Tab::Alignment,
             scroll: Vec2::ZERO,
             reveal: true,
             query: String::new(),
             focus_search: false,
-            status: "Example alignment".into(),
+            status: String::new(),
             error: false,
             overwrite: false,
             tree: None,
@@ -246,16 +267,10 @@ impl App {
             pending: vec![],
             created: None,
             close_tab: false,
-        };
-        if let Err(e) = loaded {
-            app.message(format!("Using default settings — {e}"), true);
         }
-        if let Some(p) = path
-            && let Err(e) = app.load(&p)
-        {
-            app.message(e, true);
-        }
-        app
+    }
+    fn new_tab(&self) -> Self {
+        Self::empty(self.logo.clone(), self.prefs)
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -300,6 +315,7 @@ impl App {
                 self.view = Default::default();
                 self.name = name;
                 self.standalone = true;
+                self.selection.clear();
                 self.tab = Tab::Tree;
                 self.tree_dirty = false;
                 self.dirty = false;
@@ -320,6 +336,7 @@ impl App {
     }
     fn document(&mut self, a: Alignment, name: String) {
         self.a = a;
+        self.message("New alignment", false);
         self.nucleotide = None;
         self.name = name;
         self.source = None;
@@ -388,6 +405,9 @@ impl App {
         if !self.discard_tree() {
             return Err("Edit canceled".into());
         }
+        self.apply_edit(edit)
+    }
+    fn apply_edit(&mut self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let prev = self.snapshot();
         if let Err(e) = edit(self) {
             self.a = prev.a;
@@ -475,10 +495,14 @@ impl App {
             self.mask.clone()
         }
     }
-    fn subset(&self) -> Alignment {
+    fn ordered_selection(&self) -> Vec<usize> {
         let mut rows = self.selection.clone();
         rows.sort_unstable();
-        self.a.select_data(&rows, &self.marked())
+        rows
+    }
+    fn subset(&self) -> Alignment {
+        self.a
+            .select_data(&self.ordered_selection(), &self.marked())
     }
     fn insert_row(&mut self, r: Row) {
         let mut order: Vec<_> = (0..self.a.rows.len()).map(Some).collect();
@@ -534,11 +558,39 @@ impl App {
         }
         self.message("No matches", true);
     }
+    fn document_path(&self) -> Option<&Path> {
+        let saved = if self.standalone {
+            &self.saved_tree
+        } else {
+            &self.saved
+        };
+        saved.as_deref().or(self.source.as_deref())
+    }
+    fn check_destination(&self, path: &Path, subset: bool) -> Result<bool> {
+        let source = same_path(path, self.source.as_deref());
+        let tree = self.tab == Tab::Tree;
+        if !self.standalone
+            && (tree || subset || self.nucleotide.is_some())
+            && (source || same_path(path, self.saved.as_deref()))
+        {
+            return Err("Choose a separate file to keep the full alignment intact.".into());
+        }
+        if !tree && same_path(path, self.saved_tree.as_deref()) {
+            return Err("Choose a separate file to keep the saved tree intact.".into());
+        }
+        Ok(source)
+    }
     fn save(&mut self, subset: bool, choose: bool) -> Result<()> {
         let tree = self.tab == Tab::Tree;
         let preview = !tree && self.nucleotide.is_some();
-        let choose = choose || preview;
         let previous = if tree { &self.saved_tree } else { &self.saved };
+        let needs_format = !tree
+            && previous
+                .as_ref()
+                .and_then(|p| p.extension()?.to_str())
+                .and_then(|ext| Format::by_ext(ext).ok())
+                .is_some_and(|fmt| fmt.loses_annotations(&self.a, self.prefs.full_header));
+        let choose = choose || preview || subset || needs_format;
         let path = if !choose && let Some(path) = previous {
             path.clone()
         } else {
@@ -564,7 +616,7 @@ impl App {
                 if subset { "selection" } else { "export" }
             );
             let mut dialog = rfd::FileDialog::new().set_file_name(filename);
-            if let Some(dir) = self.source.as_ref().and_then(|p| p.parent()) {
+            if let Some(dir) = self.document_path().and_then(Path::parent) {
                 dialog = dialog.set_directory(dir);
             }
             dialog = if tree {
@@ -578,16 +630,7 @@ impl App {
             let Some(path) = dialog.save_file() else {
                 return Ok(());
             };
-            let original = self.source.as_ref().is_some_and(|src| {
-                path.exists() && src.canonicalize().ok() == path.canonicalize().ok()
-            });
-            if preview && self.saved.as_ref().is_some_and(|p| p == &path) {
-                return Err("Choose a separate destination for the protein export".into());
-            }
-            if original && preview {
-                return Err("Choose another file for the translated alignment".into());
-            }
-            if original {
+            if self.check_destination(&path, subset)? {
                 let warning = "Saving replaces the source. Compression and format-specific metadata may be lost.";
                 let answer = rfd::MessageDialog::new()
                     .set_title("Replace original?")
@@ -600,6 +643,7 @@ impl App {
             }
             path
         };
+        let mut export = subset || preview;
         let text = if tree {
             self.tree.as_ref().ok_or("No tree")?.newick()
         } else {
@@ -611,61 +655,54 @@ impl App {
             } else {
                 &self.a
             };
-            if ((!matches!(fmt, Format::Nexus | Format::Mase) && data.meta != Default::default())
-                || (fmt != Format::Nexus && !data.meta.extra.is_empty()))
-                && rfd::MessageDialog::new()
-                    .set_title("Export without metadata?")
-                    .set_description(
-                        "Some document data requires NEXUS. Save a separate copy to keep it.",
-                    )
+            if fmt.loses_annotations(data, self.prefs.full_header) {
+                if !export {
+                    self.check_destination(&path, true)?;
+                }
+                export = true;
+                if rfd::MessageDialog::new()
+                    .set_title("Export a copy without all annotations?")
+                    .set_description("This format cannot preserve all notes or document data. Choose NEXUS for a full save. Exporting a copy leaves unsaved changes open.")
                     .set_buttons(rfd::MessageButtons::OkCancel)
-                    .show()
-                    != rfd::MessageDialogResult::Ok
-            {
-                return Ok(());
-            }
-            if matches!(fmt, Format::Msf | Format::Clustal | Format::Phylip)
-                && data.rows.iter().any(|r| !r.note.is_empty())
-                && rfd::MessageDialog::new()
-                    .set_title("Export without notes?")
-                    .set_description(
-                        "This format cannot carry sequence notes. Choose NEXUS to keep them.",
-                    )
-                    .set_buttons(rfd::MessageButtons::OkCancel)
-                    .show()
-                    != rfd::MessageDialogResult::Ok
-            {
-                return Ok(());
+                    .show() != rfd::MessageDialogResult::Ok
+                {
+                    return Ok(());
+                }
             }
             formats::encode_with_headers(data, fmt, self.prefs.full_header)?
         };
         write_file(&path, &text)?;
-        if tree {
+        self.record_save(path, export);
+        Ok(())
+    }
+    fn record_save(&mut self, path: PathBuf, export: bool) {
+        let filename = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if export {
+            self.message(format!("Exported copy to {filename}"), false);
+            return;
+        }
+        if self.tab == Tab::Tree {
             for (_, dirty) in self.view.undo.iter_mut().chain(&mut self.view.redo) {
                 *dirty = true
             }
-            self.saved_tree = Some(path.clone());
+            self.saved_tree = Some(path);
             self.tree_dirty = false;
-        } else if !subset && !preview {
-            self.saved = Some(path.clone());
-            self.name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
+            if self.standalone {
+                self.name.clone_from(&filename);
+            }
+        } else {
+            self.saved = Some(path);
+            self.name.clone_from(&filename);
             self.dirty = false;
             for s in self.undo.iter_mut().chain(&mut self.redo) {
                 s.dirty = true;
             }
         }
-        self.message(
-            format!(
-                "Saved {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ),
-            false,
-        );
-        Ok(())
+        self.message(format!("Saved {filename}"), false);
     }
     pub fn progress(&mut self, ui: &mut Ui) {
         if let Some((progress, total)) = &self.progress {
@@ -686,7 +723,7 @@ impl App {
         }
         let cfg = self.options.cfg;
         let rows = if self.options.rows {
-            self.selection.clone()
+            self.ordered_selection()
         } else {
             (0..self.a.rows.len()).collect()
         };
@@ -753,7 +790,8 @@ impl App {
                 self.message(title, false);
             }
             Ok(Output::Alignment(a)) => {
-                if let Err(e) = self.change(|s| {
+                // The user confirms before launch. Keep the tree on failure or an unchanged result.
+                if let Err(e) = self.apply_edit(|s| {
                     s.a = a;
                     Ok(())
                 }) {
@@ -889,7 +927,7 @@ impl App {
             }
             Open => {
                 let mut dialog = rfd::FileDialog::new().set_title("Open an alignment or tree");
-                if let Some(dir) = self.source.as_ref().and_then(|p| p.parent()) {
+                if let Some(dir) = self.document_path().and_then(Path::parent) {
                     dialog = dialog.set_directory(dir);
                 }
                 if let Some(p) = dialog.pick_files() {
@@ -992,8 +1030,7 @@ impl App {
                     if matches!(action, Embed) {
                         let name = s.a.meta.trees.len() + 1;
                         s.a.meta
-                            .trees
-                            .push((format!("Tree {name}"), tree.newick().trim().into()))
+                            .add_tree(format!("Tree {name}"), tree.newick().trim().into())
                     } else {
                         let order = s.a.tree_order(&tree)?;
                         s.selection = order
@@ -1138,7 +1175,7 @@ impl App {
                 )
             }
             Align(t) => {
-                if self.needs_aligner(t) {
+                if self.needs_aligner(t) || !self.discard_tree() {
                     return Ok(());
                 }
                 let a = self.a.clone();
@@ -1148,7 +1185,7 @@ impl App {
             }
             Region(selected, profile) => {
                 let rows = if selected {
-                    self.selection.clone()
+                    self.ordered_selection()
                 } else {
                     vec![]
                 };
@@ -1158,7 +1195,7 @@ impl App {
                 } else {
                     self.prefs.aligner
                 };
-                if self.needs_aligner(t) {
+                if self.needs_aligner(t) || !self.discard_tree() {
                     return Ok(());
                 }
                 let a = self.a.clone();
@@ -1267,6 +1304,15 @@ impl App {
         Ok(())
     }
     fn append_rows(&mut self, a: Alignment) -> Result<()> {
+        if a.meta != Default::default() {
+            self.created = Some(a);
+            return Ok(());
+        }
+        if a.protein != self.a.protein {
+            return Err(
+                "The sequence types differ. Use New from text to open a separate document.".into(),
+            );
+        }
         self.change(|s| {
             s.selection.clear();
             for mut r in a.rows {
@@ -1283,12 +1329,10 @@ impl App {
             return Err("Exit the read-only view to paste".into());
         }
         let (a, _) = formats::parse_with_headers(text, self.prefs.full_header)?;
-        if a.meta != Default::default() {
-            self.created = Some(a);
-        } else {
-            let n = a.rows.len();
-            self.append_rows(a)?;
-            self.message(format!("Pasted {n} rows"), false)
+        let n = a.rows.len();
+        self.append_rows(a)?;
+        if self.created.is_none() {
+            self.message(format!("Pasted {n} rows"), false);
         }
         Ok(())
     }
@@ -1309,10 +1353,13 @@ impl App {
         }
         if matches!(self.dialog, Some(Dialog::Inference)) {
             let marked = self.range.map_or(self.mask.len(), |(lo, hi)| hi - lo + 1);
-            if let Some(run) = self
-                .options
-                .show(ctx, self.a.protein, self.selection.len(), marked)
-            {
+            if let Some(run) = self.options.show(
+                ctx,
+                self.a.protein,
+                self.a.rows.len(),
+                self.selection.len(),
+                marked,
+            ) {
                 self.dialog = None;
                 if run {
                     self.build_tree(ctx)
@@ -1410,7 +1457,11 @@ impl App {
                 ui.label("Name");
                 ui.add(TextEdit::singleline(&mut self.draft_name).desired_width(f32::INFINITY));
                 ui.label("Notes");
-                ui.add(TextEdit::singleline(&mut self.draft_note).desired_width(f32::INFINITY));
+                ui.add(
+                    TextEdit::multiline(&mut self.draft_note)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
                 ui.label("Sequence");
             }
             ScrollArea::vertical().max_height(180.).show(ui, |ui| {
@@ -1501,6 +1552,10 @@ impl App {
 }
 impl App {
     fn draw(&mut self, ctx: &Context, menu_action: Option<Action>) {
+        if menu_action == Some(Action::Quit) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         if matches!(menu_action, Some(Action::Undo | Action::Redo)) && ctx.wants_keyboard_input() {
             // AppKit can consume the key equivalent before the focused text editor sees it.
             ctx.input_mut(|i| {
@@ -1554,7 +1609,7 @@ pub struct Workspace {
     active: usize,
     closing: bool,
     #[cfg(target_os = "macos")]
-    menu: crate::mac::MenuBar,
+    menu: Option<crate::mac::MenuBar>,
 }
 impl Workspace {
     pub fn new(ctx: &Context, paths: Vec<PathBuf>) -> Self {
@@ -1563,32 +1618,30 @@ impl Workspace {
             active: 0,
             closing: false,
             #[cfg(target_os = "macos")]
-            menu: crate::mac::MenuBar::new(ctx),
+            menu: (!cfg!(test)).then(|| crate::mac::MenuBar::new(ctx)),
         };
         for p in paths {
-            ws.open(ctx, p)
+            ws.open(p)
         }
         ws
     }
-    fn open(&mut self, ctx: &Context, path: PathBuf) {
+    fn open(&mut self, path: PathBuf) {
         if let Some(i) = self
             .tabs
             .iter()
-            .position(|a| a.source.as_ref() == Some(&path))
+            .position(|a| same_path(&path, a.document_path()))
         {
             self.active = i;
             return;
         }
-        let mut doc = App::new(ctx, None);
-        doc.prefs = self.tabs[self.active].prefs;
-        doc.prefs.theme.apply(ctx);
+        let mut doc = self.tabs[self.active].new_tab();
         match doc.load(&path) {
             Err(e) => self.tabs[self.active].message(e, true),
             Ok(()) => {
                 let first = &self.tabs[0];
                 if self.tabs.len() == 1
                     && first.name == "example.nxs"
-                    && first.source.is_none()
+                    && first.document_path().is_none()
                     && !first.dirty
                     && !first.tree_dirty
                     && !first.busy()
@@ -1640,8 +1693,7 @@ impl eframe::App for Workspace {
                                     ),
                                 )
                                 .on_hover_text(
-                                    a.source
-                                        .as_deref()
+                                    a.document_path()
                                         .unwrap_or(Path::new(&a.name))
                                         .display()
                                         .to_string(),
@@ -1674,7 +1726,7 @@ impl eframe::App for Workspace {
             });
         }
         #[cfg(target_os = "macos")]
-        let action = self.menu.action();
+        let action = self.menu.as_ref().and_then(crate::mac::MenuBar::action);
         #[cfg(not(target_os = "macos"))]
         let action = None;
         let a = &mut self.tabs[self.active];
@@ -1715,21 +1767,19 @@ impl eframe::App for Workspace {
             }
         }
         if let Some(data) = created {
-            let mut doc = App::new(ctx, None);
-            doc.prefs = prefs;
-            prefs.theme.apply(ctx);
+            let mut doc = self.tabs[self.active].new_tab();
             doc.document(data, "Untitled".into());
             doc.dirty = true;
             self.active = self.tabs.len();
             self.tabs.push(doc);
         }
         for p in paths {
-            self.open(ctx, p);
+            self.open(p);
             ctx.request_repaint()
         }
     }
 }
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -1892,12 +1942,37 @@ mod tests {
         doc.a.meta.groups.insert("group".into(), vec![1, 2]);
         doc.act(&ctx, Action::Duplicate).unwrap();
         assert_eq!(doc.a.meta.groups["group"], [2, 3]);
-        ws.open(&ctx, "examples/example.nxs".into());
+        ws.open("examples/example.nxs".into());
         assert_eq!(ws.tabs.len(), 2);
         assert!(!ws.tabs[1].dirty);
         assert!(ws.tabs[0].dirty);
         ws.tabs[0].act(&ctx, Action::Undo).unwrap();
         assert_eq!(ws.tabs[0].a.meta.groups["group"], [1, 2]);
+    }
+    #[test]
+    fn reopening_saved_document_focuses_its_tab_and_source_opens_separately() {
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        for (suffix, data) in [("fa", ">one\nACT\n>two\nAGT"), ("nwk", "(one,two);")] {
+            let source = dir.path().join(format!("source.{suffix}"));
+            let saved = dir.path().join(format!("saved.{suffix}"));
+            std::fs::write(&source, data).unwrap();
+            let mut ws = Workspace::new(&ctx, vec![source.clone()]);
+            let doc = &mut ws.tabs[0];
+            if doc.standalone {
+                doc.saved_tree = Some(saved.clone());
+            } else {
+                doc.saved = Some(saved.clone());
+            }
+            doc.save(false, false).unwrap();
+            assert_eq!(doc.name, format!("saved.{suffix}"));
+            ws.open(source);
+            assert_eq!(ws.tabs.len(), 2);
+            assert_eq!(ws.active, 1);
+            ws.open(saved);
+            assert_eq!(ws.active, 0);
+            assert_eq!(ws.tabs.len(), 2);
+        }
     }
     #[test]
     fn invalid_load_does_not_replace_document() {

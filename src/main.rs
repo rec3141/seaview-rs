@@ -24,7 +24,24 @@ fn main() {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    if (args.len() > 1 && !args[0].is_file())
+    let subcommand = matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some(
+            "draw"
+                | "circular"
+                | "convert"
+                | "tree"
+                | "bionj"
+                | "parsimony"
+                | "phyml"
+                | "stats"
+                | "translate"
+                | "clustalo"
+                | "muscle"
+                | "mafft"
+        )
+    );
+    if (subcommand && (args.len() > 1 || !args[0].is_file()))
         || args
             .first()
             .is_some_and(|s| s.to_string_lossy().starts_with('-'))
@@ -42,7 +59,11 @@ fn run() -> Result<()> {
                 return Err("Expected Newick input".into());
             };
             let svg = plots::render(&t, args[0].to_str() == Some("circular"));
-            return match args[2].extension().and_then(|s| s.to_str()) {
+            let ext = args[2]
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase);
+            return match ext.as_deref() {
                 Some("pdf") => seaview::write_bytes(&args[2], &plots::pdf(&svg)?),
                 Some("svg") => write_file(&args[2], &svg),
                 _ => Err("Use .svg or .pdf".into()),

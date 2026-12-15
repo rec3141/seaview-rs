@@ -88,6 +88,14 @@ impl Preferences {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let base = if cfg!(target_os = "macos") {
             home.map(|h| h.join("Library/Application Support/SeaView Rust"))
+        } else if cfg!(windows) {
+            std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("USERPROFILE")
+                        .map(|p| PathBuf::from(p).join("AppData/Roaming"))
+                })
+                .map(|p| p.join("SeaView Rust"))
         } else {
             std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
@@ -134,7 +142,7 @@ impl Preferences {
         )
     }
     pub fn default_ext(&self, a: &Alignment) -> &'static str {
-        if a.meta != Default::default() && !matches!(self.format, Format::Mase | Format::Nexus) {
+        if self.format.loses_annotations(a, self.full_header) {
             return "nxs";
         }
         let spaces = a.rows.iter().any(|r| r.name.contains(char::is_whitespace));
@@ -394,6 +402,10 @@ impl SettingsDialog {
         ui.label(RichText::new("Below the threshold, unresolved sites use N for nucleotides or X for proteins. Missing sequence tails are excluded.").color(p.muted));
         ui.add_space(3.);
         let rows = self.sample.rows.len();
+        if rows == 0 {
+            ui.weak("Open an alignment to preview the consensus.");
+            return;
+        }
         let noun = if rows == 1 { "row" } else { "rows" };
         let end = self.first_site + self.sample.width().saturating_sub(1);
         ui.label(
