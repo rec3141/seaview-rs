@@ -27,7 +27,17 @@ pub struct View {
     pub tool: Tool,
     pub focus: Vec<usize>,
     pub hide_support: bool,
-    pub undo: Vec<Node>,
+    pub undo: Vec<(Node, bool)>,
+    pub redo: Vec<(Node, bool)>,
+}
+impl View {
+    pub fn record(&mut self, tree: Node, dirty: bool) {
+        self.redo.clear();
+        self.undo.push((tree, dirty));
+        if self.undo.len() > 80 {
+            self.undo.remove(0);
+        }
+    }
 }
 struct Point {
     at: Pos2,
@@ -319,7 +329,9 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
         return;
     };
     let mut click = None;
-    ScrollArea::both()
+    let mut choice = None;
+    let mut scroll = ScrollArea::both()
+        .id_salt("tree")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let (area, _) = ui.allocate_exact_size(d.size.max(ui.available_size()), Sense::hover());
@@ -357,17 +369,40 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
                     },
                 );
                 let hit = Rect::from_center_size(pos, Vec2::splat(14.));
-                if node.tip
-                    && ui
-                        .interact(label, ui.id().with(("label", &node.path)), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                {
-                    click = Some((node.path.clone(), true))
-                }
                 let r = ui
                     .interact(hit, ui.id().with(&node.path), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let mut interact = |response: &Response| {
+                    if response.clicked() {
+                        click = Some((node.path.clone(), node.tip))
+                    }
+                    response.context_menu(|ui| {
+                        for tool in [Tool::Select, Tool::Rotate, Tool::Reroot, Tool::Focus] {
+                            if (tool == Tool::Select && a.standalone)
+                                || (node.tip && matches!(tool, Tool::Rotate | Tool::Focus))
+                                || (node.path.is_empty() && tool == Tool::Reroot)
+                            {
+                                continue;
+                            }
+                            if ui.button(tool.name()).clicked() {
+                                click = Some((node.path.clone(), node.tip));
+                                choice = Some(tool);
+                                ui.close()
+                            }
+                        }
+                        if !a.view.focus.is_empty() && ui.button("Show parent").clicked() {
+                            a.view.focus.pop();
+                            ui.close()
+                        }
+                    });
+                };
+                if node.tip {
+                    interact(
+                        &ui.interact(label, ui.id().with(("label", &node.path)), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand),
+                    )
+                }
+                interact(&r);
                 paint.circle_filled(
                     pos,
                     if r.hovered() || node.selected { 5. } else { 3. },
@@ -391,19 +426,18 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
                         n.leaves()
                     ));
                 }
-                if r.clicked() {
-                    click = Some((node.path, node.tip))
-                }
             }
         });
+    pinch(ui, &mut scroll, &mut a.tree_zoom, 2.);
     if let Some((path, tip)) = click
         && !a.busy()
     {
-        let tool = if tip && a.view.tool == Tool::Rotate {
+        let toggle = ui.input(|i| i.modifiers.command) && !a.standalone;
+        let tool = choice.unwrap_or(if toggle || tip && a.view.tool == Tool::Rotate {
             Tool::Select
         } else {
             a.view.tool
-        };
+        });
         let root = a.tree.as_mut().unwrap();
         match tool {
             Tool::Focus => a.view.focus = path,
@@ -421,10 +455,7 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
                 if rows.is_empty() {
                     a.message("No matching row names", true)
                 } else {
-                    a.select(rows[0], Modifiers::NONE);
-                    a.selection = rows;
-                    a.reveal = true;
-                    a.message(format!("{} linked rows selected", a.selection.len()), false)
+                    link_rows(a, rows, toggle);
                 }
             }
             Tool::Rotate | Tool::Reroot => {
@@ -436,7 +467,7 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
                     return;
                 }
                 if *root != prev {
-                    a.view.undo.push(prev);
+                    a.view.record(prev, a.tree_dirty);
                     a.tree_dirty = true;
                     a.view.focus.clear()
                 }
@@ -444,67 +475,212 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
         }
     }
 }
-pub fn dot(ui: &mut Ui, a: &mut App, p: &Palette) {
-    let [x, y] = a.pair;
-    let (rx, ry) = (&a.a.rows[x], &a.a.rows[y]);
-    let k = a.prefs.word;
-    ui.add_space(12.);
-    ui.horizontal_centered(|ui| {
-        ui.vertical_centered(|ui| {
-            ui.label(format!(
-                "{}  ×  {}     ·     Ungapped sequences",
-                rx.name, ry.name
-            ));
-            if a.dot_cache
-                .as_ref()
-                .is_none_or(|(i, j, w, _)| (*i, *j, *w) != (x, y, k))
-            {
-                let seq = |s: &[u8]| {
-                    s.iter()
-                        .filter(|&&b| b != b'-')
-                        .map(u8::to_ascii_uppercase)
-                        .collect::<Vec<_>>()
-                };
-                let (u, v) = (seq(&rx.seq), seq(&ry.seq));
-                if u.len() < k || v.len() < k {
-                    ui.label("Choose a shorter match length.");
-                    return;
-                }
-                if u.len().saturating_mul(v.len()) > 25_000_000 {
-                    ui.label("Dot plot is limited to 25 million comparisons.");
-                    return;
-                }
-                let (w, h) = (u.len().min(1200), v.len().min(1200));
-                let mut pixels = vec![Color32::TRANSPARENT; w * h];
-                for (j, b) in v.windows(k).enumerate() {
-                    for (i, c) in u.windows(k).enumerate() {
-                        if b == c {
-                            for d in 0..k {
-                                pixels[(j + d) * h / v.len() * w + (i + d) * w / u.len()] =
-                                    Color32::WHITE;
-                            }
-                        }
-                    }
-                }
-                let texture = ui.ctx().load_texture(
-                    "matches",
-                    ColorImage::new([w, h], pixels),
-                    TextureOptions::NEAREST,
-                );
-                a.dot_cache = Some((x, y, k, texture));
+fn pinch(
+    ui: &Ui,
+    scroll: &mut eframe::egui::scroll_area::ScrollAreaOutput<()>,
+    zoom: &mut f32,
+    max: f32,
+) {
+    let (factor, pointer) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos()));
+    if factor != 1.
+        && let Some(pos) = pointer
+        && scroll.inner_rect.contains(pos)
+    {
+        let before = *zoom;
+        *zoom = (*zoom * factor).clamp(0.6, max);
+        let relative = pos - scroll.inner_rect.min;
+        scroll.state.offset =
+            ((scroll.state.offset + relative) * (*zoom / before) - relative).max(Vec2::ZERO);
+        scroll.state.store(ui.ctx(), scroll.id);
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(crate) fn link_rows(a: &mut App, mut rows: Vec<usize>, toggle: bool) {
+    if toggle {
+        if rows.iter().all(|i| a.selection.contains(i)) {
+            rows = a
+                .selection
+                .iter()
+                .copied()
+                .filter(|i| !rows.contains(i))
+                .collect();
+            if rows.is_empty() {
+                rows.push(a.row)
             }
-            let t = &a.dot_cache.as_ref().unwrap().3;
-            let size = t.size_vec2();
-            let factor =
-                (ui.available_width() / size.x).min((ui.available_height() - 25.) / size.y);
-            let r = ui.add(
-                Image::new(t)
-                    .fit_to_exact_size(size * factor)
-                    .tint(p.blue)
-                    .bg_fill(p.bg),
-            );
-            ui.painter()
-                .rect_stroke(r.rect, 0, Stroke::new(1.0_f32, p.line), StrokeKind::Inside);
-        });
+        } else {
+            rows.extend(&a.selection);
+            rows.sort_unstable();
+            rows.dedup();
+        }
+    }
+    a.select(rows[0], Modifiers::NONE);
+    a.selection = rows;
+    a.reveal = true;
+    a.message(format!("{} linked rows selected", a.selection.len()), false)
+}
+
+pub struct DotCache {
+    key: (usize, usize, usize),
+    texture: TextureHandle,
+    // Each occupied texture pixel remembers a real match in alignment coordinates.
+    hits: Vec<[u32; 2]>,
+}
+
+fn dot_cache(ui: &Ui, a: &App) -> Result<DotCache> {
+    let [x, y] = a.pair;
+    let k = a.prefs.word;
+    let sequence = |index: usize| {
+        let row = &a.a.rows[index];
+        let map: Vec<_> = row
+            .seq
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &c)| (c != b'-').then_some(i))
+            .collect();
+        let seq: Vec<_> = map.iter().map(|&i| row.at(i)).collect();
+        (seq, map)
+    };
+    let ((u, xcols), (v, ycols)) = (sequence(x), sequence(y));
+    if u.len() < k || v.len() < k {
+        return Err("Choose a shorter match length.".into());
+    }
+    if u.len().saturating_mul(v.len()) > 25_000_000 {
+        return Err("Dot plot is limited to 25 million comparisons.".into());
+    }
+    let (w, h) = (u.len().min(1200), v.len().min(1200));
+    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    let mut hits = vec![[u32::MAX; 2]; w * h];
+    for (j, b) in v.windows(k).enumerate() {
+        for (i, c) in u.windows(k).enumerate() {
+            if b == c {
+                for d in 0..k {
+                    let index = (j + d) * h / v.len() * w + (i + d) * w / u.len();
+                    pixels[index] = Color32::WHITE;
+                    hits[index] = [xcols[i + d] as u32, ycols[j + d] as u32];
+                }
+            }
+        }
+    }
+    let texture = ui.ctx().load_texture(
+        "matches",
+        ColorImage::new([w, h], pixels),
+        TextureOptions::NEAREST,
+    );
+    Ok(DotCache {
+        key: (x, y, k),
+        texture,
+        hits,
+    })
+}
+impl DotCache {
+    pub(crate) fn nearest(&self, pos: Pos2, rect: Rect) -> Option<[u32; 2]> {
+        let [w, h] = self.texture.size();
+        let size = rect.width() / w as f32;
+        let delta = (pos - rect.min) / size;
+        let (x, y) = (delta.x as usize, delta.y as usize);
+        let reach = (5. / size).ceil() as usize;
+        let mut best = None;
+        let mut distance = 5. + size * 0.75;
+        for j in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+            for i in x.saturating_sub(reach)..(x + reach + 1).min(w) {
+                let hit = self.hits[j * w + i];
+                let d = (delta - vec2(i as f32 + 0.5, j as f32 + 0.5)).length() * size;
+                if hit[0] != u32::MAX && d < distance {
+                    best = Some(hit);
+                    distance = d
+                }
+            }
+        }
+        best
+    }
+}
+pub fn dot(ui: &mut Ui, a: &mut App, p: &Palette) {
+    use crate::app::Tab;
+    let [x, y] = a.pair;
+    let key = (x, y, a.prefs.word);
+    if a.dot_cache.as_ref().is_none_or(|d| d.key != key) {
+        match dot_cache(ui, a) {
+            Ok(cache) => a.dot_cache = Some(cache),
+            Err(e) => {
+                ui.label(e);
+                return;
+            }
+        }
+    }
+    let map = a.dot_cache.as_ref().unwrap();
+    let size = map.texture.size_vec2();
+    let mut jump = None;
+    ui.add_space(10.);
+    ui.vertical_centered(|ui| {
+        ui.label(format!(
+            "{}  ×  {}    ·    Click a match to visit both sites",
+            a.a.rows[x].name, a.a.rows[y].name
+        ));
+        let factor = ((ui.available_width() - 16.) / size.x)
+            .min((ui.available_height() - 24.) / size.y)
+            .max(0.01)
+            * a.input.dot_zoom;
+        let mut scroll = ScrollArea::both()
+            .id_salt("dot")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let r = ui.add(
+                    Image::new(&map.texture)
+                        .fit_to_exact_size(size * factor)
+                        .sense(Sense::click())
+                        .tint(p.blue)
+                        .bg_fill(p.bg),
+                );
+                ui.painter().rect_stroke(
+                    r.rect,
+                    0,
+                    Stroke::new(1.0_f32, p.line),
+                    StrokeKind::Inside,
+                );
+                if let Some(pt) = r.hover_pos()
+                    && let Some(hit) = map.nearest(pt, r.rect)
+                {
+                    if r.clicked() {
+                        jump = Some(hit)
+                    }
+                    r.clone()
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(format!("X site {} · Y site {}", hit[0] + 1, hit[1] + 1));
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Swap axes").clicked() {
+                        a.pair.swap(0, 1);
+                        ui.close()
+                    }
+                    if ui.button("Reset zoom").clicked() {
+                        a.input.dot_zoom = 1.;
+                        ui.close()
+                    }
+                    if ui.button("Show alignment").clicked() {
+                        a.next = Some(crate::app::Action::View(Tab::Alignment));
+                        ui.close()
+                    }
+                });
+            });
+        pinch(ui, &mut scroll, &mut a.input.dot_zoom, 5.);
     });
+    if let Some([i, j]) = jump {
+        a.tab = Tab::Alignment;
+        a.select(x, Modifiers::NONE);
+        if y != x {
+            a.selection.push(y)
+        }
+        a.col = i as usize;
+        a.mask = vec![i as usize, j as usize];
+        a.mask.sort_unstable();
+        a.mask.dedup();
+        a.range = None;
+        a.input.column_anchor = None;
+        a.reveal = true;
+        a.message(
+            format!("Matched X site {} · Y site {}", i + 1, j + 1),
+            false,
+        )
+    }
 }

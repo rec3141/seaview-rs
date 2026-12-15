@@ -55,6 +55,7 @@ pub struct Preferences {
     pub aligner: Tool,
     pub scaled: bool,
     pub word: usize,
+    pub keys: crate::shortcuts::Bindings,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -75,6 +76,7 @@ impl Default for Preferences {
             aligner: Tool::Clustal,
             scaled: true,
             word: 5,
+            keys: Default::default(),
         }
     }
 }
@@ -108,6 +110,7 @@ impl Preferences {
             Err(e) => return Err(e.to_string()),
         };
         let mut prefs: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        prefs.keys.validate()?;
         prefs.zoom = prefs.zoom.clamp(0.6, 2.);
         prefs.word = prefs.word.clamp(1, 50);
         prefs.name_width = prefs.name_width.clamp(130, 360);
@@ -149,9 +152,11 @@ pub enum Section {
     Appearance,
     Consensus,
     Files,
+    Keyboard,
 }
 
 pub struct SettingsDialog {
+    pub(crate) keys: crate::shortcuts::Editor,
     draft: Preferences,
     section: Section,
     error: Option<String>,
@@ -184,6 +189,7 @@ impl SettingsDialog {
             })
             .collect();
         Self {
+            keys: Default::default(),
             draft: prefs,
             section,
             error: None,
@@ -197,6 +203,8 @@ impl SettingsDialog {
     }
 
     pub fn show(&mut self, ctx: &Context) -> Option<Option<Preferences>> {
+        let captured =
+            self.section == Section::Keyboard && self.keys.capture(ctx, &mut self.draft.keys);
         let p = palette(ctx.style().visuals.dark_mode);
         let mut result = None;
         let frame = Frame::popup(&ctx.style())
@@ -213,10 +221,15 @@ impl SettingsDialog {
                 ui.selectable_value(&mut self.section, Section::Appearance, "Appearance");
                 ui.selectable_value(&mut self.section, Section::Consensus, "Consensus");
                 ui.selectable_value(&mut self.section, Section::Files, "Files & tools");
+                ui.selectable_value(&mut self.section, Section::Keyboard, "Keyboard & Mouse");
+                if self.section != Section::Keyboard {
+                    self.keys.cancel()
+                }
             });
             ui.separator();
             ScrollArea::vertical()
                 .id_salt(format!("{:?}", self.section))
+                .auto_shrink([false, self.section != Section::Keyboard])
                 .max_height((ctx.screen_rect().height() - 220.).clamp(150., 350.))
                 .show(ui, |ui| {
                     ui.set_min_height(285.);
@@ -224,9 +237,13 @@ impl SettingsDialog {
                         Section::Appearance => self.appearance(ui, &p),
                         Section::Consensus => self.consensus(ui, &p),
                         Section::Files => self.files(ui, &p),
+                        Section::Keyboard => self.keys.show(ui, &mut self.draft.keys),
                     }
                 });
             ui.separator();
+            if self.section == Section::Keyboard {
+                self.keys.notice(ui);
+            }
             if let Some(e) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -237,6 +254,7 @@ impl SettingsDialog {
                     .clicked()
                 {
                     self.draft = Preferences::default();
+                    self.keys.cancel();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
@@ -267,7 +285,7 @@ impl SettingsDialog {
                 });
             });
         });
-        if modal.should_close() && result.is_none() {
+        if !captured && modal.should_close() && result.is_none() {
             return Some(None);
         }
         result

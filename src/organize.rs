@@ -20,6 +20,14 @@ pub struct Editor {
     error: String,
 }
 impl Editor {
+    pub fn track(name: &str, text: &str) -> Self {
+        Self {
+            kind: Some(Kind::Track),
+            name: name.into(),
+            text: text.into(),
+            error: String::new(),
+        }
+    }
     pub fn new(a: &App) -> Self {
         Self {
             kind: Some(Kind::Sites),
@@ -82,11 +90,13 @@ pub fn show(ctx: &Context, a: &mut App, editor: &mut Editor) -> bool {
                         if kind != Track && ui.small_button("Select").clicked() {
                             if kind == Sites {
                                 a.range = None;
+                                a.input.column_anchor = None;
                                 a.mask = m.sites[name].clone();
                                 a.col = a.mask[0]
                             } else {
                                 a.selection = m.groups[name].clone();
-                                a.row = a.selection[0]
+                                a.row = a.selection[0];
+                                a.anchor = a.row
                             }
                             a.reveal = true;
                             done = true

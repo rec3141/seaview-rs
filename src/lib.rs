@@ -98,40 +98,52 @@ impl Alignment {
         self.sites_with(consensus::Consensus::default())
     }
     pub fn insert_gap(&mut self, rows: &[usize], col: usize) {
+        self.insert_gaps(rows, col, 1)
+    }
+    pub fn insert_gaps(&mut self, rows: &[usize], col: usize, count: usize) {
         if rows.len() == self.rows.len() && col <= self.width() {
             let mut map: Vec<_> = (0..self.width()).map(Some).collect();
-            map.insert(col, None);
+            map.splice(col..col, std::iter::repeat_n(None, count));
             self.meta.columns(&map);
         }
         for &i in rows {
             let s = &mut self.rows[i].seq;
             if col > s.len() {
-                s.resize(col, b'-');
+                s.resize(col, b'-')
             }
-            s.insert(col, b'-');
+            s.splice(col..col, std::iter::repeat_n(b'-', count));
         }
     }
     pub fn backspace(&mut self, rows: &[usize], col: usize) -> Result<()> {
-        if col == 0
-            || !rows
-                .iter()
-                .all(|&i| self.rows[i].seq.get(col - 1) == Some(&b'-'))
-        {
-            return Err("Backspace needs a gap to the left in every selected row".into());
+        self.remove_gaps(rows, col, 1)
+    }
+    pub fn remove_gaps(&mut self, rows: &[usize], col: usize, count: usize) -> Result<()> {
+        let Some(start) = col.checked_sub(count) else {
+            return Err("Not enough columns to the left".into());
+        };
+        if !rows.iter().all(|&i| {
+            self.rows[i]
+                .seq
+                .get(start..col)
+                .is_some_and(|s| s.iter().all(|&b| b == b'-'))
+        }) {
+            return Err(format!(
+                "Need {count} gap(s) to the left in every target row"
+            ));
         }
         if rows.len() == self.rows.len() {
             self.meta.columns(
-                &(0..self.width())
-                    .filter(|&j| j != col - 1)
+                &(0..start)
+                    .chain(col..self.width())
                     .map(Some)
                     .collect::<Vec<_>>(),
             );
         }
         for &i in rows {
             let s = &mut self.rows[i].seq;
-            s.remove(col - 1);
+            s.drain(start..col);
             if s.is_empty() {
-                s.push(b'-');
+                s.push(b'-')
             }
         }
         Ok(())

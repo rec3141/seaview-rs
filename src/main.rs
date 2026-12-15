@@ -7,6 +7,7 @@ mod mac;
 mod organize;
 mod plots;
 mod settings;
+mod shortcuts;
 
 use eframe::egui;
 use seaview::{Result, align, formats, tree, write_file};

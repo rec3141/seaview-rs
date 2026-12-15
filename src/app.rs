@@ -1,3 +1,5 @@
+#[path = "input.rs"]
+mod input;
 use eframe::egui::*;
 use seaview::{
     Alignment, Result, Row, Site,
@@ -24,7 +26,7 @@ pub enum Tab {
 }
 pub use crate::settings::Colors;
 use crate::settings::{Preferences, Section, SettingsDialog};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Organize,
     Append,
@@ -63,7 +65,16 @@ pub enum Action {
     Align(Tool),
     View(Tab),
     Gap,
+    OtherGap,
+    OtherBack,
     Back,
+    Scroll(i32),
+    Zoom(i8),
+    Cycle(i8),
+    Jump,
+    Again(bool),
+    DropRows(usize),
+    Typing,
     Replace(u8),
     Quit,
     Example,
@@ -71,6 +82,8 @@ pub enum Action {
     ExportSelection,
     Flip,
     TreeUndo,
+    TreeRedo,
+    Track(usize),
     BuildTree,
     Reorder,
     Embed,
@@ -94,7 +107,7 @@ enum Dialog {
     Document,
     New,
     Edit,
-    Help,
+    Help(String, bool),
 }
 enum Output {
     Report(String),
@@ -110,6 +123,7 @@ pub struct App {
     pub sites: Vec<Site>,
     pub row: usize,
     pub col: usize,
+    pub input: input::State,
     pub selection: Vec<usize>,
     pub mask: Vec<usize>,
     pub range: Option<(usize, usize)>,
@@ -129,7 +143,7 @@ pub struct App {
     pub tree_zoom: f32,
     pub tree_dirty: bool,
     pub pair: [usize; 2],
-    pub dot_cache: Option<(usize, usize, usize, TextureHandle)>,
+    pub dot_cache: Option<crate::plots::DotCache>,
     pub logo: TextureHandle,
     pub next: Option<Action>,
     undo: Vec<Snapshot>,
@@ -145,7 +159,7 @@ pub struct App {
     saved: Option<PathBuf>,
     saved_tree: Option<PathBuf>,
     source: Option<PathBuf>,
-    anchor: usize,
+    pub(crate) anchor: usize,
     pending: Vec<PathBuf>,
     created: Option<Alignment>,
     close_tab: bool,
@@ -190,6 +204,7 @@ impl App {
             a,
             row: 0,
             col: 9,
+            input: Default::default(),
             selection: vec![0],
             range: None,
             mask: vec![],
@@ -316,6 +331,7 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.query.clear();
+        self.input = Default::default();
         self.job = None;
         self.overwrite = false;
         self.standalone = false;
@@ -335,6 +351,7 @@ impl App {
         self.anchor = self.row;
         self.range = None;
         self.mask.clear();
+        self.input.column_anchor = None;
         self.tree = None;
         self.view = Default::default();
         self.saved_tree = None;
@@ -457,7 +474,9 @@ impl App {
         }
     }
     fn subset(&self) -> Alignment {
-        self.a.select_data(&self.selection, &self.marked())
+        let mut rows = self.selection.clone();
+        rows.sort_unstable();
+        self.a.select_data(&rows, &self.marked())
     }
     fn insert_row(&mut self, r: Row) {
         let mut order: Vec<_> = (0..self.a.rows.len()).map(Some).collect();
@@ -466,6 +485,9 @@ impl App {
         self.a.rows.insert(self.row, r);
     }
     pub fn search(&mut self) {
+        self.search_direction(false)
+    }
+    pub fn search_direction(&mut self, backward: bool) {
         let q = self.query.trim().to_ascii_uppercase();
         if q.is_empty() {
             return;
@@ -482,15 +504,24 @@ impl App {
         }
         let len = self.a.rows.len();
         for off in 0..=len {
-            let i = (self.row + off) % len;
+            let i = if backward {
+                (self.row + len - off) % len
+            } else {
+                (self.row + off) % len
+            };
             let r = &self.a.rows[i];
             let start = if off == 0 {
                 (self.col + 1).min(r.seq.len())
             } else {
                 0
             };
-            let found = find_motif(&r.seq, start, &q, self.prefs.ignore_gaps)
-                .or_else(|| (off > 0 && r.name.to_ascii_uppercase().contains(&q)).then_some(0));
+            let found = if backward {
+                let end = if off == 0 { self.col } else { r.seq.len() };
+                input::previous(&r.seq, end, &q, self.prefs.ignore_gaps)
+            } else {
+                find_motif(&r.seq, start, &q, self.prefs.ignore_gaps)
+            }
+            .or_else(|| (off > 0 && r.name.to_ascii_uppercase().contains(&q)).then_some(0));
             if let Some(j) = found {
                 self.select(i, Modifiers::NONE);
                 self.col = j;
@@ -608,6 +639,9 @@ impl App {
         };
         write_file(&path, &text)?;
         if tree {
+            for (_, dirty) in self.view.undo.iter_mut().chain(&mut self.view.redo) {
+                *dirty = true
+            }
             self.saved_tree = Some(path.clone());
             self.tree_dirty = false;
         } else if !subset && !preview {
@@ -731,12 +765,59 @@ impl App {
     }
     fn act(&mut self, ctx: &Context, action: Action) -> Result<()> {
         use Action::*;
+        let action = match (self.tab, action) {
+            (Tab::Tree, Undo) => TreeUndo,
+            (Tab::Tree, Redo) => TreeRedo,
+            _ => action,
+        };
         if matches!(action, CloseTab) {
             self.close_tab = true;
             return Ok(());
         }
-        if self.busy() && !matches!(action, Quit | Open) {
+        if self.busy() && !matches!(action, Quit | Open | Cycle(_)) {
             return Ok(());
+        }
+        let count = std::mem::take(&mut self.input.count).max(1);
+        match action {
+            Cycle(direction) => {
+                self.input.cycle = direction;
+                return Ok(());
+            }
+            Zoom(delta) => {
+                let z = match self.tab {
+                    Tab::Tree => &mut self.tree_zoom,
+                    Tab::Alignment => &mut self.prefs.zoom,
+                    Tab::Dot => &mut self.input.dot_zoom,
+                };
+                *z = if delta == 0 {
+                    1.
+                } else {
+                    (*z + delta as f32 * 0.1).clamp(0.6, if self.tab == Tab::Dot { 5. } else { 2. })
+                };
+                self.reveal = true;
+                return Ok(());
+            }
+            Scroll(step) if self.tab == Tab::Alignment => {
+                self.scroll.x = (self.scroll.x
+                    + step as f32 * count as f32 * (self.prefs.zoom * 17.).round())
+                .max(0.);
+                self.reveal = false;
+                return Ok(());
+            }
+            Jump | Again(_) | Find if self.tab == Tab::Alignment => {
+                if action == Jump {
+                    self.query = "#".into()
+                }
+                if let Again(backward) = action
+                    && !self.query.trim().is_empty()
+                {
+                    self.search_direction(backward)
+                } else {
+                    self.focus_search = true
+                }
+                return Ok(());
+            }
+            _ => (),
         }
         if self.standalone
             && !matches!(
@@ -749,6 +830,7 @@ impl App {
                     | Help
                     | Flip
                     | TreeUndo
+                    | TreeRedo
                     | Graphic(_)
                     | Settings(_)
             )
@@ -793,7 +875,7 @@ impl App {
             Quit => {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Help => self.dialog = Some(Dialog::Help),
+            Help => self.dialog = Some(Dialog::Help(String::new(), true)),
             NewDocument => {
                 self.error = false;
                 self.draft_data.clear();
@@ -870,11 +952,26 @@ impl App {
                 }
             }
             Graphic(pdf) => crate::plots::export(self, pdf)?,
-            TreeUndo => {
-                if let Some(t) = self.view.undo.pop() {
-                    self.tree = Some(t);
+            TreeUndo | TreeRedo => {
+                let (from, to) = if action == TreeUndo {
+                    (&mut self.view.undo, &mut self.view.redo)
+                } else {
+                    (&mut self.view.redo, &mut self.view.undo)
+                };
+                if let Some(tree) = &mut self.tree
+                    && let Some((saved, dirty)) = from.pop()
+                {
+                    to.push((std::mem::replace(tree, saved), self.tree_dirty));
+                    self.tree_dirty = dirty;
                     self.view.focus.clear();
-                    self.tree_dirty = true
+                    self.message(
+                        if action == TreeUndo {
+                            "Undo tree edit"
+                        } else {
+                            "Redo tree edit"
+                        },
+                        false,
+                    );
                 }
             }
             Reorder | Embed => {
@@ -912,7 +1009,7 @@ impl App {
             }
             Flip => {
                 if let Some(n) = &mut self.tree {
-                    self.view.undo.push(n.clone());
+                    self.view.record(n.clone(), self.tree_dirty);
                     self.view.focus.clear();
                     n.flip(&[]);
                     self.tree_dirty = true;
@@ -920,6 +1017,12 @@ impl App {
             }
             _ if self.tab != Tab::Alignment => {
                 return Err("Switch to the alignment to use this command".into());
+            }
+            Track(index) => {
+                if let Some((name, text)) = self.a.meta.tracks.iter().nth(index) {
+                    self.dialog =
+                        Some(Dialog::Organize(crate::organize::Editor::track(name, text)));
+                }
             }
             Organize => self.dialog = Some(Dialog::Organize(crate::organize::Editor::new(self))),
             Append => {
@@ -943,7 +1046,7 @@ impl App {
                 self.selection = (0..self.a.rows.len()).collect();
             }
             Undo | Redo => self.history(matches!(action, Undo)),
-            Find => self.focus_search = true,
+            Typing => self.overwrite = !self.overwrite,
             Copy => {
                 ctx.copy_text(formats::encode_with_headers(
                     &self.subset(),
@@ -1068,23 +1171,36 @@ impl App {
                         s.insert_row(row);
                         s.selection = vec![s.row];
                     }
-                    Gap => {
-                        s.a.insert_gap(&s.selection, j);
-                        s.col += 1;
-                    }
-                    Back => {
-                        s.a.backspace(&s.selection, j)?;
-                        s.col -= 1;
+                    Gap | Back | OtherGap | OtherBack => {
+                        let others;
+                        let targets = if matches!(action, OtherGap | OtherBack) {
+                            others = (0..s.a.rows.len())
+                                .filter(|x| !s.selection.contains(x))
+                                .collect::<Vec<_>>();
+                            if others.is_empty() {
+                                return Err("All rows are selected".into());
+                            }
+                            &others
+                        } else {
+                            &s.selection
+                        };
+                        if matches!(action, Gap | OtherGap) {
+                            s.a.insert_gaps(targets, j, count);
+                            s.col += count;
+                        } else {
+                            s.a.remove_gaps(targets, j, count)?;
+                            s.col -= count;
+                        }
                     }
                     Replace(b) => {
                         for &i in &s.selection {
                             let row = &mut s.a.rows[i];
-                            if row.seq.len() <= j {
-                                row.seq.resize(j + 1, b'-');
+                            if row.seq.len() < j + count {
+                                row.seq.resize(j + count, b'-')
                             }
-                            row.seq[j] = b;
+                            row.seq[j..j + count].fill(b);
                         }
-                        s.col += 1;
+                        s.col += count;
                     }
                     Trim => s.a.strip_empty()?,
                     ToggleKind => s.a.protein = !s.a.protein,
@@ -1113,19 +1229,7 @@ impl App {
                     Reverse | Complement | ReverseComplement | ToRna | ToDna | Ungap => {
                         crate::organize::transform(s, action)?
                     }
-                    Up | Down => {
-                        let to = if matches!(action, Up) {
-                            i.saturating_sub(1)
-                        } else {
-                            (i + 1).min(s.a.rows.len() - 1)
-                        };
-                        let mut order: Vec<_> = (0..s.a.rows.len()).map(Some).collect();
-                        order.swap(i, to);
-                        seaview::metadata::remap(&mut s.a.meta.groups, &order);
-                        s.a.rows.swap(i, to);
-                        s.row = to;
-                        s.selection = vec![to];
-                    }
+                    Up | Down | DropRows(_) => s.move_rows(action),
                     Delete => {
                         if s.selection.len() == s.a.rows.len() {
                             return Err("Keep at least one sequence".into());
@@ -1150,80 +1254,31 @@ impl App {
         }
         Ok(())
     }
-    fn keyboard(&mut self, ctx: &Context) {
-        use Action::*;
-        if self.dialog.is_some() || self.busy() || Popup::is_any_open(ctx) {
-            return;
-        }
-        let typing = ctx.wants_keyboard_input();
-        let events = ctx.input(|i| i.events.clone());
-        for event in events {
-            match event {
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers: m,
-                    ..
-                } if m.command && key == Key::A && !typing => self.next = Some(SelectAll),
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers: m,
-                    ..
-                } if m.command && !cfg!(target_os = "macos") => {
-                    self.next = match key {
-                        Key::Comma => Some(Settings(Section::Appearance)),
-                        Key::R if !typing => Some(Reference),
-                        Key::D if !typing => Some(Duplicate),
-                        Key::Q => Some(Quit),
-                        Key::W => Some(CloseTab),
-                        Key::O => Some(Open),
-                        Key::N => Some(NewDocument),
-                        Key::S => Some(if m.shift { SaveAs } else { Save }),
-                        Key::F => Some(Find),
-                        Key::Z if !typing => Some(if m.shift { Redo } else { Undo }),
-                        _ => self.next,
-                    };
-                }
-                Event::Copy if !typing => self.next = Some(Copy),
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers: m,
-                    ..
-                } if !typing && !m.command && self.tab == Tab::Alignment => {
-                    let (r, c) = (self.row, self.col);
-                    match key {
-                        Key::ArrowLeft => self.col = c.saturating_sub(1),
-                        Key::ArrowRight => self.col = (c + 1).min(self.sites.len() - 1),
-                        Key::ArrowUp => self.select(r.saturating_sub(1), m),
-                        Key::ArrowDown => self.select((r + 1).min(self.a.rows.len() - 1), m),
-                        Key::Home => self.col = 0,
-                        Key::End => self.col = self.sites.len() - 1,
-                        Key::Space | Key::Minus => self.next = Some(Gap),
-                        Key::Backspace | Key::Delete => self.next = Some(Back),
-                        Key::Escape => {
-                            if self.reference.is_some() {
-                                self.next = Some(Reference);
-                            }
-                            self.overwrite = false;
-                            self.range = None;
-                            self.mask.clear();
-                            self.selection = vec![self.row];
-                        }
-                        _ => continue,
-                    }
-                    self.reveal = true;
-                }
-                Event::Text(t) if !typing && self.overwrite && t.len() == 1 => {
-                    let b = t.as_bytes()[0].to_ascii_uppercase();
-                    if b.is_ascii_uppercase() || b == b'*' || b == b'?' {
-                        self.next = Some(Replace(b));
-                    }
-                }
-                _ => (),
+    fn append_rows(&mut self, a: Alignment) -> Result<()> {
+        self.change(|s| {
+            s.selection.clear();
+            for mut r in a.rows {
+                r.name = s.a.unique_name(&r.name);
+                s.selection.push(s.a.rows.len());
+                s.a.rows.push(r);
             }
+            s.row = s.selection[0];
+            Ok(())
+        })
+    }
+    fn paste(&mut self, text: &str) -> Result<()> {
+        if self.reference.is_some() || self.nucleotide.is_some() {
+            return Err("Exit the read-only view to paste".into());
         }
+        let (a, _) = formats::parse_with_headers(text, self.prefs.full_header)?;
+        if a.meta != Default::default() {
+            self.created = Some(a);
+        } else {
+            let n = a.rows.len();
+            self.append_rows(a)?;
+            self.message(format!("Pasted {n} rows"), false)
+        }
+        Ok(())
     }
     fn modal(&mut self, ctx: &Context) {
         if matches!(self.dialog, Some(Dialog::Inference)) {
@@ -1299,6 +1354,12 @@ impl App {
             }
             return;
         }
+        if let Some(Dialog::Help(q, focus)) = &mut self.dialog {
+            if self.prefs.keys.reference(ctx, q, std::mem::take(focus)) {
+                self.dialog = None
+            }
+            return;
+        }
         let Some(d) = &self.dialog else { return };
         let new = matches!(d, Dialog::New);
         let append = matches!(d, Dialog::Append);
@@ -1311,32 +1372,6 @@ impl App {
         let response = Modal::new("editor".into()).frame(frame).show(ctx, |ui| {
             ui.set_width(440.);
             ui.spacing_mut().item_spacing.y = 10.;
-            if matches!(d, Dialog::Help) {
-                ui.heading("SeaView  ·  Quick reference");
-                let shortcuts = [
-                    ("Click a name", "Select a row. Shift selects a range."),
-                    ("Cmd / Ctrl + click", "Toggle individual rows."),
-                    ("Drag the ruler", "Mark columns to copy, save or delete."),
-                    ("Space or –", "Insert a gap in selected rows."),
-                    ("Delete", "Remove a gap on the left."),
-                    ("Arrow keys", "Move the cursor."),
-                    ("Search", "Find a name, motif or #site."),
-                    ("Cmd / Ctrl + R", "Compare rows with a single reference."),
-                    ("Cmd / Ctrl + ,", "Open settings."),
-                    ("Edit menu", "Enable typing to overwrite residues."),
-                    ("Tree", "Choose a tool, then click a node."),
-                    ("Save As", "Choose the format by extension."),
-                ];
-                for (key, desc) in shortcuts {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([130., 20.], Label::new(RichText::new(key).strong()));
-                        ui.label(desc);
-                    });
-                }
-                ui.label("Use Data to manage site sets, groups and annotation tracks.");
-                close = ui.button("Done").clicked();
-                return;
-            }
             if document {
                 ui.heading(if append {
                     "Append sequences"
@@ -1382,16 +1417,7 @@ impl App {
         });
         if apply && document {
             match formats::parse_with_headers(&self.draft_data, self.prefs.full_header) {
-                Ok((a, _)) if append => match self.change(|s| {
-                    s.selection.clear();
-                    for mut r in a.rows {
-                        r.name = s.a.unique_name(&r.name);
-                        s.selection.push(s.a.rows.len());
-                        s.a.rows.push(r)
-                    }
-                    s.row = s.selection[0];
-                    Ok(())
-                }) {
+                Ok((a, _)) if append => match self.append_rows(a) {
                     Ok(()) => close = true,
                     Err(e) => self.message(e, true),
                 },
@@ -1449,6 +1475,24 @@ impl App {
 }
 impl App {
     fn draw(&mut self, ctx: &Context, menu_action: Option<Action>) {
+        if matches!(menu_action, Some(Action::Undo | Action::Redo)) && ctx.wants_keyboard_input() {
+            // AppKit can consume the key equivalent before the focused text editor sees it.
+            ctx.input_mut(|i| {
+                if !i.key_pressed(Key::Z) {
+                    i.events.push(Event::Key {
+                        key: Key::Z,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers {
+                            command: true,
+                            shift: menu_action == Some(Action::Redo),
+                            ..Default::default()
+                        },
+                    });
+                }
+            });
+        }
         if self.dialog.is_none() {
             self.pending.extend(ctx.input(|i| {
                 i.raw
@@ -1457,12 +1501,16 @@ impl App {
                     .filter_map(|f| f.path.clone())
                     .collect::<Vec<_>>()
             }));
-            self.keyboard(ctx);
-            if let Some(a) = menu_action
-                && !(ctx.wants_keyboard_input() && matches!(a, Action::Undo | Action::Redo))
-            {
-                self.next = Some(a);
+            match menu_action {
+                Some(Action::Undo | Action::Redo) if ctx.wants_keyboard_input() => (),
+                Some(Action::Find) if self.tab == Tab::Alignment => self.focus_search = true,
+                action => self.next = action,
             }
+            self.keyboard(ctx);
+        } else if let (Some(Dialog::Settings(dialog)), Some(action)) =
+            (&mut self.dialog, menu_action)
+        {
+            dialog.keys.menu_action(action);
         }
         crate::chrome::show(ctx, self);
         if let Some(action) = self.next.take() {
@@ -1556,7 +1604,7 @@ impl eframe::App for Workspace {
                 ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for (i, a) in self.tabs.iter().enumerate() {
-                            if ui
+                            let tab = ui
                                 .selectable_label(
                                     i == self.active,
                                     format!(
@@ -1571,12 +1619,26 @@ impl eframe::App for Workspace {
                                         .unwrap_or(Path::new(&a.name))
                                         .display()
                                         .to_string(),
-                                )
-                                .clicked()
-                            {
+                                );
+                            if tab.clicked() {
                                 self.active = i
                             }
-                            if ui.small_button("×").clicked() {
+                            tab.context_menu(|ui| {
+                                if ui.button("Switch to document").clicked() {
+                                    self.active = i;
+                                    ui.close()
+                                }
+                                if ui.button("Close document").clicked() {
+                                    close = Some(i);
+                                    ui.close()
+                                }
+                            });
+                            if tab.middle_clicked()
+                                || ui
+                                    .small_button("×")
+                                    .on_hover_text("Close document")
+                                    .clicked()
+                            {
                                 close = Some(i)
                             }
                             ui.separator();
@@ -1594,6 +1656,7 @@ impl eframe::App for Workspace {
         if std::mem::take(&mut a.close_tab) {
             close = Some(self.active)
         }
+        let cycle = std::mem::take(&mut a.input.cycle);
         let created = a.created.take();
         #[cfg(target_os = "macos")]
         if a.dialog.is_none() {
@@ -1606,6 +1669,11 @@ impl eframe::App for Workspace {
                 doc.sites = doc.a.sites_with(prefs.consensus)
             }
             doc.prefs = prefs;
+        }
+        if cycle != 0 {
+            self.active = (self.active as isize + cycle as isize)
+                .rem_euclid(self.tabs.len() as isize) as usize;
+            ctx.request_repaint();
         }
         if let Some(i) = close {
             if self.tabs.len() == 1 {
@@ -1826,3 +1894,7 @@ mod tests {
         assert_eq!(app.row, 1);
     }
 }
+
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod interaction_tests;

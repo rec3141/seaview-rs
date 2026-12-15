@@ -4,7 +4,7 @@ A desktop editor for multiple sequence alignments and Newick trees. This is an i
 
 ![Alignment editor with the upstream example](docs/alignment.png)
 
-[Dark appearance](docs/alignment-dark.png) · [Settings](docs/settings.png) · [Reference view](docs/reference.png) · [Circular tree](docs/circular.png) · [Tree analysis](docs/inference.png) · Screenshots show the Linux build.
+[Dark appearance](docs/alignment-dark.png) · [Settings](docs/settings.png) · [Keyboard & mouse](docs/keyboard.png) · [Reference view](docs/reference.png) · [Circular tree](docs/circular.png) · [Tree analysis](docs/inference.png) · Screenshots show the Linux build.
 
 ## Run
 
@@ -31,22 +31,45 @@ The Linux build needs a desktop session with OpenGL and a file portal. The CLI w
 - **Open** shows all files immediately. Select several files, drop them into the window, or pass multiple paths on the command line. Each tab keeps its own edits, undo history and destinations. Command-W closes the current document. The Mac bundle registers alignment and tree extensions with Finder for Open With. Detection uses the actual contents, including gzip magic bytes. The suffix can be absent or misleading. The editor opens SeaView’s bundled example when launched without a path.
 - **New from text** accepts pasted alignment text. Use Command-N or the three-dot menu. Use Control in place of Command on Linux.
 - Click a cell to position the cursor. Click a row name to select it. Shift extends a range, and Command-click toggles rows. Double-click a name to edit it.
-- Space or minus inserts a gap. Backspace removes a gap immediately to the left only when every selected row has one. Enable typing in **Edit** to replace residues. Escape turns typing off and clears selections. Command-Z undoes alignment changes and Shift-Command-Z redoes them.
-- Drag across the ruler to mark columns, then copy or save the selected rows, or delete the marked columns across all rows. Click the ruler to clear the mark. Drag along the bottom overview to navigate.
+- Space or minus inserts a gap. Backspace removes a gap immediately to the left only when every selected row has one. Enable typing in **Edit** to replace residues. Press Escape to leave overwrite mode, then Escape again to clear the selection. Command-Z and Shift-Command-Z undo and redo in the active alignment, tree or text field.
+- Drag across the ruler to mark columns, then copy or save the selected rows, or delete the marked columns across all rows. Drag either edge to resize a range, Command-drag to add another range, or Command-click to toggle one site. Click the ruler to clear the marks. Drag along the bottom overview to navigate.
 - Command-F searches names or exact motifs, ignoring case. Enter repeats the search. Motif search skips gaps by default, but a query containing a dash matches gaps literally. Enter a one-based position such as `#151` to jump to a site. Switch the inferred sequence type using **Edit** if needed.
 - **Save As** proposes a new file. An alignment's output format follows its extension. Command-S reuses the destination after a full save in the current session. Tree and alignment destinations are separate. Save the tree before changing its source alignment.
-- **Data** manages site sets, species groups, annotation tracks and document notes. Positions count from 1. Enter ranges such as `1-6 12 20-25`, or use the variable-site and codon presets. Click **Select** next to a saved set or group to apply it. Annotation text appears below the sequences.
-- **Edit** can append pasted rows, reverse, complement, exchange U and T, or remove gaps from selected sequences. **View as protein** previews frames 1–3 using the standard genetic code. Partial codons at the end are omitted. Ambiguous or partly gapped codons appear as X. Return to nucleotides to edit. Saving a preview exports a separate protein file.
+- **Data** manages site sets, species groups, annotation tracks and document notes. Positions count from 1. Enter ranges such as `1-6 12 20-25`, or use the variable-site and codon presets. Click **Select** next to a saved set or group to apply it. Click an annotation below the sequences to edit it.
+- **Edit > Sequences** lets you add, edit, duplicate, delete or append rows. **Edit > Transform selected rows** can reverse, complement, exchange U and T, or remove gaps from selected sequences. **View as protein** previews frames 1–3 using the standard genetic code. Partial codons at the end are omitted. Ambiguous or partly gapped codons appear as X. Return to nucleotides to edit. Saving a preview exports a separate protein file.
 - **Align** can operate on all rows, selected rows or marked intervals. For profile alignment select one profile and leave the other unselected. Clustal Omega aligns those two groups. The editor runs installed tools in temporary directories with temporary names and checks the resulting IDs, lengths and residues. It restores case, notes and row order. Each marked interval is realigned separately. Site annotations stay at relative column offsets within that interval and are clipped if it shrinks.
 - **Align > Concatenate by name** joins exact names, pads missing rows with question marks and adds a site set for the appended columns. Matching group names are combined. Save the result separately if either file has custom metadata.
 - **Edit > Statistics** reports complete, variable and informative columns, missing data, gaps, GC percentage for nucleotides, and pairwise identity. Nucleotide comparisons count transitions and transversions. Pairs use comparable, unambiguous sites. Copy or export the table as TSV. Pairwise output is limited to 500 rows.
-- **Dot plot** compares two ungapped rows at an adjustable exact-match length, up to 25 million site pairs.
+- **Dot plot** compares two ungapped rows at an adjustable exact-match length, up to 25 million site pairs. Click a match to select both rows and mark the corresponding sites in the gapped alignment.
+
+## Keyboard and mouse
+
+Press **F1** or choose **Shortcut reference** in the three-dot menu to search commands, key bindings and gestures. In **Settings > Keyboard & Mouse**, click a shortcut and press a new combination. Conflicts show the command that already uses it. Use **Reset** for one binding or **Reset shortcuts** for the keyboard and mouse defaults. **Save defaults** remembers changes across launches. Standard application commands such as Save, Undo and Copy are fixed.
+
+| Action | Default Mac controls |
+| --- | --- |
+| Search | Command-F, then Enter or Shift-Enter. Command-G and Shift-Command-G repeat forward or backward. |
+| Jump to a site | Command-L, type the one-based site number and press Enter. |
+| Move or select | Arrows, Home, End and Page Up/Down. Hold Shift with arrows to extend a row or column range. |
+| Scroll horizontally | `[` and `]` move five sites. `<` and `>` move 50. |
+| Move rows | Option-Up or Option-Down. Drag selected names to move them as a block. Drag unselected names to select a range. |
+| Edit gaps | `-` or Space inserts a gap in selected rows. Delete removes a gap on the left. `+` and `_` do the same in unselected rows. |
+| Repeat | Type digits before a move or edit. For example, `45-` inserts 45 gaps in one undo step. Escape cancels a pending count. |
+| Edit residues | F2 opens the current sequence. F4 toggles overwrite mode. |
+| Copy and paste | Command-C copies the selection as FASTA. Command-V in the grid appends alignment rows in one undo step. Pasted alignments with document metadata open in a new tab. |
+| Zoom | Command-plus, Command-minus and Command-0 zoom in, zoom out and reset. Pinch to zoom around the pointer. |
+| Change views | Command-1, Command-2 and Command-3 select the alignment, tree and dot plot. |
+| Switch documents | Shift-Command-`[` and Shift-Command-`]`. Middle-click a document tab to close it. |
+
+On Linux, use Control for Command and Alt for Option. Right-click a row, cell, ruler, annotation, tree node, dot plot or document tab for related actions. Drag near the edge of the alignment to scroll.
+
+**Classic SeaView** changes name clicks to toggle rows. Command-click extends a range and Shift-click selects a single row. A ruler click toggles one site. **DNA keys** optionally maps H, J, K and L to GATC, TCGA or ACGT. With a mapping enabled, Space enters N in nucleotide overwrite mode. Use `-` to insert gaps.
 
 ## Trees
 
 **Tree** opens an associated tree when available. Otherwise it builds a neighbor-joining tree using observed differences. **Edit > Associated trees** links a Newick file or switches between embedded trees. The tree toolbar switches between rectangular and circular layouts. Toggle **Lengths** to display topology alone. Negative lengths are drawn as zero and retained in Newick.
 
-Choose a tool, then click a node to rotate, reroot at the midpoint of a branch, select the corresponding alignment rows or focus on a subtree. Click **Full tree** to leave subtree view. Selected rows highlight matching tips. In the **Tree** menu, reorder the alignment by tip order, store a tree in the alignment, undo a tree edit or export the displayed subtree as PDF or SVG. Save As in tree view writes the whole Newick tree.
+Choose a tool, then click a node to rotate, reroot at the midpoint of a branch, select the corresponding alignment rows or focus on a subtree. Command-click a node to add or remove its linked rows. Click **Full tree** to leave subtree view. Selected rows highlight matching tips. In the **Tree** menu, reorder the alignment by tip order, store a tree in the alignment, undo a tree edit or export the displayed subtree as PDF or SVG. Save As in tree view writes the whole Newick tree.
 
 **Build** in tree view or **Edit > Build tree** opens analysis settings. Use all rows or the current selection, optionally restricted to marked sites. The complete-data option discards any column with a missing, ambiguous or gapped entry.
 

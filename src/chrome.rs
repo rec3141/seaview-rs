@@ -32,6 +32,7 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 pub fn setup(ctx: &Context) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.set_theme(ThemePreference::System);
     for theme in [Theme::Light, Theme::Dark] {
         let p = palette(theme == Theme::Dark);
@@ -203,8 +204,13 @@ fn button(ui: &mut Ui, p: &Palette, kind: &str, label: &str, w: f32, on: bool) -
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
-fn option(ui: &mut Ui, a: &mut App, text: &str, act: Action) {
-    if ui.button(text).clicked() {
+pub(crate) fn option(ui: &mut Ui, a: &mut App, text: &str, act: Action) {
+    let hint = a.prefs.keys.hint(act);
+    let mut button = Button::new(text);
+    if !hint.is_empty() {
+        button = button.shortcut_text(hint)
+    }
+    if ui.add(button).clicked() {
         a.next = Some(act);
         ui.close();
     }
@@ -312,7 +318,21 @@ fn header(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "Close document", CloseTab);
                 option(ui, a, "Load example", Example);
                 option(ui, a, "Settings…", Settings(Section::Appearance));
-                option(ui, a, "Quick reference", Help);
+                option(ui, a, "Keyboard & Mouse…", Settings(Section::Keyboard));
+                option(ui, a, "Shortcut reference", Help);
+                ui.menu_button("Navigation", |ui| {
+                    option(ui, a, "Find", Find);
+                    option(ui, a, "Find next", Again(false));
+                    option(ui, a, "Find previous", Again(true));
+                    option(ui, a, "Jump to site", Jump);
+                    ui.separator();
+                    option(ui, a, "Previous document", Cycle(-1));
+                    option(ui, a, "Next document", Cycle(1));
+                    ui.separator();
+                    option(ui, a, "Zoom in", Zoom(1));
+                    option(ui, a, "Zoom out", Zoom(-1));
+                    option(ui, a, "Reset zoom", Zoom(0));
+                });
                 ui.separator();
                 let old = a.prefs.theme;
                 settings::themes(ui, &mut a.prefs.theme);
@@ -361,6 +381,9 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 if !a.view.undo.is_empty() {
                     option(ui, a, "Undo tree edit", TreeUndo)
                 }
+                if !a.view.redo.is_empty() {
+                    option(ui, a, "Redo tree edit", TreeRedo)
+                }
                 if !a.standalone {
                     option(ui, a, "Reorder rows by tree", Reorder);
                     option(ui, a, "Store tree in alignment", Embed);
@@ -371,7 +394,7 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "Export PDF…", Graphic(true));
             });
             ui.with_layout(Layout::right_to_left(eframe::egui::Align::Center), |ui| {
-                zoom(ui, &mut a.tree_zoom);
+                zoom(ui, &mut a.tree_zoom, 2.);
             });
         }
         Tab::Dot => {
@@ -388,11 +411,26 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
             }
             ui.label("Exact match length");
             ui.add(DragValue::new(&mut a.prefs.word).range(1..=50));
+            if ui.available_width() > 138. {
+                ui.with_layout(Layout::right_to_left(eframe::egui::Align::Center), |ui| {
+                    zoom(ui, &mut a.input.dot_zoom, 5.);
+                });
+            }
         }
         Tab::Alignment => {
             for (enabled, key, action, title) in [
-                (a.reference.is_none() && a.can_undo(), "undo", Undo, "Undo"),
-                (a.reference.is_none() && a.can_redo(), "redo", Redo, "Redo"),
+                (
+                    a.reference.is_none() && a.nucleotide.is_none() && a.can_undo(),
+                    "undo",
+                    Undo,
+                    "Undo",
+                ),
+                (
+                    a.reference.is_none() && a.nucleotide.is_none() && a.can_redo(),
+                    "redo",
+                    Redo,
+                    "Redo",
+                ),
             ] {
                 ui.add_enabled_ui(enabled, |ui| {
                     if button(ui, p, key, "", 32., false)
@@ -410,8 +448,10 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 ui.separator();
                 option(ui, a, "Build tree…", BuildTree);
                 ui.menu_button("Associated trees", |ui| linked_trees(ui, a));
-                option(ui, a, "Statistics · all rows", Stats(false));
-                option(ui, a, "Statistics · selection", Stats(true));
+                ui.menu_button("Statistics", |ui| {
+                    option(ui, a, "All rows", Stats(false));
+                    option(ui, a, "Selection", Stats(true));
+                });
                 if a.nucleotide.is_some() {
                     option(ui, a, "Return to nucleotides", Protein(0));
                     return;
@@ -420,28 +460,42 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                     option(ui, a, "Exit reference view", Reference);
                     return;
                 }
-                ui.checkbox(&mut a.overwrite, "Type to overwrite residues");
+                option(
+                    ui,
+                    a,
+                    if a.overwrite {
+                        "Stop overwriting residues"
+                    } else {
+                        "Type to overwrite residues"
+                    },
+                    Typing,
+                );
                 ui.menu_button("Gaps and columns", |ui| {
                     option(ui, a, "Insert gap", Gap);
                     option(ui, a, "Remove gap on left", Back);
+                    option(ui, a, "Insert gap in other rows", OtherGap);
+                    option(ui, a, "Remove gap in other rows", OtherBack);
                     option(ui, a, "Remove all-gap columns", Trim);
                     if a.range.is_some() || !a.mask.is_empty() {
                         option(ui, a, "Delete marked columns", DeleteRange);
                     }
                 });
                 ui.separator();
-                option(ui, a, "Add sequence…", Add);
-                option(ui, a, "Append from text…", Append);
+                ui.menu_button("Sequences", |ui| {
+                    option(ui, a, "Add sequence…", Add);
+                    option(ui, a, "Append from text…", Append);
+                    option(ui, a, "Edit current sequence…", Rename);
+                    option(ui, a, "Duplicate current sequence", Duplicate);
+                    ui.separator();
+                    option(ui, a, "Delete selected rows", Delete);
+                });
                 ui.menu_button("Transform selected rows", |ui| {
                     crate::organize::commands(ui, a)
                 });
-                option(ui, a, "Edit current sequence…", Rename);
-                option(ui, a, "Duplicate current sequence", Duplicate);
-                ui.menu_button("Move row", |ui| {
+                ui.menu_button("Move selected rows", |ui| {
                     option(ui, a, "Move up", Up);
                     option(ui, a, "Move down", Down);
                 });
-                option(ui, a, "Delete selected rows", Delete);
                 ui.separator();
                 ui.menu_button("Consensus", |ui| {
                     let label = format!("Add consensus ({}%)", a.prefs.consensus.threshold);
@@ -573,7 +627,7 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 {
                     a.prefs.side = !a.prefs.side;
                 }
-                zoom(ui, &mut a.prefs.zoom);
+                zoom(ui, &mut a.prefs.zoom, 2.);
                 ui.separator();
                 let r = ui.add(
                     TextEdit::singleline(&mut a.query)
@@ -581,12 +635,24 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                         .hint_text("Name, motif or #site")
                         .margin(Margin::symmetric(9, 6)),
                 );
+                r.context_menu(|ui| {
+                    option(ui, a, "Find next", Again(false));
+                    option(ui, a, "Find previous", Again(true));
+                    option(ui, a, "Jump to site", Jump);
+                });
                 if a.focus_search {
                     r.request_focus();
+                    if let Some(mut state) = TextEdit::load_state(ui.ctx(), r.id) {
+                        let cursor = eframe::egui::text::CCursor::new(a.query.chars().count());
+                        state
+                            .cursor
+                            .set_char_range(Some(eframe::egui::text::CCursorRange::one(cursor)));
+                        state.store(ui.ctx(), r.id);
+                    }
                     a.focus_search = false;
                 }
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    a.search();
+                    a.search_direction(ui.input(|i| i.modifiers.shift));
                     r.request_focus();
                 }
                 if button(ui, p, "search", "", 32., false)
@@ -599,9 +665,9 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
         }
     });
 }
-fn zoom(ui: &mut Ui, z: &mut f32) {
+fn zoom(ui: &mut Ui, z: &mut f32, max: f32) {
     if ui.button("+").clicked() {
-        *z = (*z + 0.1).min(2.);
+        *z = (*z + 0.1).min(max);
     }
     if ui
         .add_sized(
@@ -739,22 +805,32 @@ pub fn show(ctx: &Context, a: &mut App) {
         .frame(frame(p.bg))
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                if !a.mask.is_empty() && ui.button(format!("{} sites ×", a.mask.len())).clicked() {
-                    a.mask.clear()
+                if a.input.count > 0 && ui.button(format!("× {}  Cancel", a.input.count)).clicked()
+                {
+                    a.input.count = 0
                 }
                 if a.busy() {
                     ui.spinner();
                     a.progress(ui);
                 }
                 let c = if a.error { rgb(0xe45a48) } else { p.muted };
+                let label = match (a.range, a.mask.as_slice()) {
+                    (Some((lo, hi)), _) if lo != hi => Some(format!("Sites {}–{}", lo + 1, hi + 1)),
+                    (Some((lo, _)), _) => Some(format!("Site {}", lo + 1)),
+                    (None, []) => None,
+                    (None, [j]) => Some(format!("Site {}", j + 1)),
+                    (None, sites) => Some(format!("{} sites", sites.len())),
+                };
                 if a.tab == Tab::Alignment
-                    && let Some((lo, hi)) = a.range
+                    && let Some(label) = label
                     && ui
-                        .button(format!("Sites {}–{} ×", lo + 1, hi + 1))
+                        .button(format!("{label} ×"))
                         .on_hover_text("Clear site selection")
                         .clicked()
                 {
                     a.range = None;
+                    a.mask.clear();
+                    a.input.column_anchor = None;
                 }
                 ui.allocate_ui(vec2((ui.available_width() - 315.).max(90.), 24.), |ui| {
                     ui.add(Label::new(RichText::new(&a.status).size(13.).color(c)).truncate())

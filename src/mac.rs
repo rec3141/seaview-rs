@@ -30,6 +30,7 @@ impl MenuBar {
             &[
                 &Native::about(Some("About SeaView"), None),
                 &item("settings", "Settings…", Some(Code::Comma)),
+                &item("keyboard", "Keyboard & Mouse…", None),
                 &Native::separator(),
                 &Native::hide(None),
                 &Native::hide_others(None),
@@ -127,8 +128,8 @@ impl MenuBar {
             &[&Native::minimize(None), &Native::maximize(None)],
         )
         .unwrap();
-        let help =
-            Submenu::with_items("Help", true, &[&item("help", "Quick Reference", None)]).unwrap();
+        let help = Submenu::with_items("Help", true, &[&item("help", "Shortcut Reference", None)])
+            .unwrap();
         menu.append_items(&[&app, &file, &edit, &view, &analysis, &window, &help])
             .unwrap();
         menu.init_for_nsapp();
@@ -153,6 +154,7 @@ impl MenuBar {
             "link" => LoadTree(None),
             "append" => Append,
             "settings" => Settings(Section::Appearance),
+            "keyboard" => Settings(Section::Keyboard),
             "consensus_settings" => Settings(Section::Consensus),
             "duplicate" => Duplicate,
             "reference" => Reference,
