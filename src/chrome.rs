@@ -370,6 +370,12 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "Copy selected as FASTA", Copy);
                 option(ui, a, "Save selected…", ExportSelection);
                 ui.separator();
+                option(ui, a, "Statistics · all rows", Stats(false));
+                option(ui, a, "Statistics · selection", Stats(true));
+                if a.nucleotide.is_some() {
+                    option(ui, a, "Return to nucleotides", Protein(0));
+                    return;
+                }
                 if a.reference.is_some() {
                     option(ui, a, "Exit reference view", Reference);
                     return;
@@ -413,36 +419,70 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                     ToggleKind,
                 );
                 if !a.a.protein {
-                    option(ui, a, "Translate to protein (frame 1)", Translate);
-                }
-            });
-            ui.add_enabled_ui(a.reference.is_none(), |ui| {
-                if ui.button("Data…").clicked() {
-                    a.next = Some(Organize)
-                }
-                dropdown(ui, "Align", |ui| {
-                    let preferred = a.prefs.aligner;
-                    option(
-                        ui,
-                        a,
-                        &format!("Align all with {}", preferred.label()),
-                        Action::Align(preferred),
-                    );
-                    ui.separator();
-                    for t in Tool::ALL {
-                        if t != preferred {
-                            option(ui, a, t.label(), Action::Align(t));
+                    ui.menu_button("View as protein", |ui| {
+                        for i in 0..3 {
+                            option(ui, a, &format!("Frame {}", i + 1), Protein(i))
                         }
-                    }
-                    ui.separator();
-                    option(ui, a, "Files & tools…", Settings(Section::Files));
-                });
+                    });
+                }
             });
+            if a.nucleotide.is_some() {
+                if ui.button("Back to DNA / RNA").clicked() {
+                    a.next = Some(Protein(0))
+                }
+            } else {
+                ui.add_enabled_ui(a.reference.is_none(), |ui| {
+                    if ui.button("Data…").clicked() {
+                        a.next = Some(Organize)
+                    }
+                    dropdown(ui, "Align", |ui| {
+                        let preferred = a.prefs.aligner;
+                        option(
+                            ui,
+                            a,
+                            &format!("Align all with {}", preferred.label()),
+                            Action::Align(preferred),
+                        );
+                        ui.separator();
+                        for t in Tool::ALL {
+                            if t != preferred {
+                                option(ui, a, t.label(), Action::Align(t));
+                            }
+                        }
+                        ui.separator();
+                        option(
+                            ui,
+                            a,
+                            "Align selected rows in marked sites or full width",
+                            Region(true, false),
+                        );
+                        if a.range.is_some() || !a.mask.is_empty() {
+                            option(
+                                ui,
+                                a,
+                                "Align all rows in marked sites",
+                                Region(false, false),
+                            )
+                        }
+                        option(
+                            ui,
+                            a,
+                            "Align selected profile against remaining rows",
+                            Region(true, true),
+                        );
+                        option(ui, a, "Concatenate by name…", Concatenate);
+                        ui.separator();
+                        option(ui, a, "Files & tools…", Settings(Section::Files));
+                    });
+                });
+            }
             ui.separator();
             let mode = if a.reference.is_some() {
                 "By reference"
             } else {
                 match a.prefs.colors {
+                    Colors::Codon => "By codon",
+                    Colors::Hydropathy => "Hydropathy",
                     Colors::Residue => "By residue",
                     Colors::Differences => "Differences",
                     Colors::Plain => "Plain text",
@@ -456,6 +496,8 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                         (Colors::Residue, "By residue"),
                         (Colors::Differences, "Differences from consensus"),
                         (Colors::Plain, "Plain text"),
+                        (Colors::Codon, "Codons by amino acid"),
+                        (Colors::Hydropathy, "Protein hydropathy"),
                     ] {
                         if ui
                             .selectable_label(

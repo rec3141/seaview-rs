@@ -14,6 +14,8 @@ use std::{
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Colors {
     Residue,
+    Codon,
+    Hydropathy,
     Differences,
     Plain,
 }

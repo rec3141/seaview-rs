@@ -30,3 +30,32 @@ fn document_roundtrip() {
     assert_eq!(subset.meta.groups["pair"], [1]);
     assert_eq!(subset.meta.tracks["score"], "15");
 }
+#[test]
+fn concatenation_and_stats() {
+    let mut a = parse(">a\nAC\n>b\nAT\n>c\nAT\n>d\nAC").unwrap().0;
+    assert!(a.report().contains("Parsimony informative\t1"));
+    assert!(a.report().contains("a\tb\t2\t50.00\t1\t0"));
+    let mut b = parse(">b\nATG\n>e\nATT").unwrap().0;
+    b.meta.groups.insert("extra".into(), vec![0, 1]);
+    a.concatenate(b, "second").unwrap();
+    assert_eq!(a.rows[0].text(), "AC???");
+    assert_eq!(a.rows[1].text(), "ATATG");
+    assert_eq!(a.rows[4].text(), "??ATT");
+    assert_eq!(a.meta.groups["extra"], [1, 4]);
+    assert_eq!(a.meta.sites["second"], [2, 3, 4]);
+}
+#[test]
+#[ignore = "requires Clustal Omega"]
+fn align_regions_and_profiles() {
+    use seaview::align::{Tool, region};
+    let a = parse(">a\nTAC-GTTT\n>b\nTACCGAAT\n>c\nTGCGGTTA\n>d\nTGCG-TTA")
+        .unwrap()
+        .0;
+    let aligned = region(a.clone(), Tool::Clustal, &[0, 1], &[1, 2, 3, 4, 5], false).unwrap();
+    assert_eq!(aligned.rows[2], a.rows[2]);
+    assert!(aligned.rows[0].text().ends_with("TT"));
+    let result = region(a.clone(), Tool::Clustal, &[0, 1], &[], true).unwrap();
+    for (x, y) in result.rows.iter().zip(a.rows) {
+        assert_eq!(x.text().replace('-', ""), y.text().replace('-', ""))
+    }
+}

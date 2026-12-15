@@ -251,6 +251,21 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
             let rect = Rect::from_min_size(pos2(x, y), vec2(cw, rh));
             let b = r.at(j);
             let (mut bg, mut fg) = residue(b, a.a.protein, p, &a.prefs.palette);
+            if a.prefs.colors == Colors::Codon && !a.a.protein {
+                let k = j - j % 3;
+                let aa = seaview::codon(&[r.at(k), r.at(k + 1), r.at(k + 2)]);
+                (bg, fg) = residue(aa, true, p, &a.prefs.palette)
+            } else if a.prefs.colors == Colors::Hydropathy && a.a.protein {
+                let group = match b {
+                    b'I' | b'V' | b'L' | b'F' | b'C' => 3,
+                    b'M' | b'A' => 2,
+                    b'G' | b'T' | b'S' | b'W' | b'Y' | b'P' => 0,
+                    b'H' | b'E' | b'Q' | b'D' | b'N' => 1,
+                    b'K' | b'R' => 4,
+                    _ => 6,
+                };
+                (bg, fg) = swatch(group, p)
+            }
             let mut ch = if a.prefs.lowercase {
                 r.seq.get(j).copied().unwrap_or(b)
             } else {

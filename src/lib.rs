@@ -1,5 +1,6 @@
 //! Shared document model for the editor and command-line tools.
 pub mod align;
+pub mod analysis;
 pub mod consensus;
 pub mod formats;
 pub mod metadata;
@@ -176,11 +177,18 @@ impl Alignment {
                 return Err(format!("No complete codon in {}", row.name));
             }
         }
-        Self::from_rows(rows, Some(true))
+        let mut view = Self::from_rows(rows, Some(true))?;
+        view.meta = self.meta.clone();
+        view.meta.columns(
+            &(0..view.width())
+                .map(|i| Some(frame + i * 3))
+                .collect::<Vec<_>>(),
+        );
+        Ok(view)
     }
 }
 
-fn codon(triplet: &[u8; 3]) -> u8 {
+pub fn codon(triplet: &[u8; 3]) -> u8 {
     const TABLE: &[u8] = b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
     if triplet == b"---" {
         return b'-';

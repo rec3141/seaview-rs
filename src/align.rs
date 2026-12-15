@@ -37,23 +37,110 @@ impl Tool {
     }
 }
 
-pub fn run(mut a: Alignment, tool: Tool) -> Result<Alignment> {
+pub fn run(a: Alignment, tool: Tool) -> Result<Alignment> {
+    region(a, tool, &[], &[], false)
+}
+pub fn region(
+    mut a: Alignment,
+    tool: Tool,
+    rows: &[usize],
+    sites: &[usize],
+    profile: bool,
+) -> Result<Alignment> {
+    let width = a.width();
+    let targets: Vec<_> = if rows.is_empty() || profile {
+        (0..a.rows.len()).collect()
+    } else {
+        rows.to_vec()
+    };
+    if targets.len() < 2 {
+        return Err("Select at least two rows".into());
+    }
+    if profile && (rows.is_empty() || rows.len() == a.rows.len() || tool != Tool::Clustal) {
+        return Err("Select the first profile and leave the second unselected. Profile alignment uses Clustal Omega.".into());
+    }
+    if sites.iter().any(|&j| j >= width)
+        || sites.windows(2).any(|w| w[0] >= w[1])
+        || rows.iter().any(|&i| i >= a.rows.len())
+    {
+        return Err("Invalid selection".into());
+    }
+    let runs = if sites.is_empty() {
+        vec![(0, width - 1)]
+    } else {
+        crate::metadata::intervals(sites)
+    };
+    for (start, end) in runs.into_iter().rev() {
+        let cols: Vec<_> = (start..=end).collect();
+        let selected = a.select_data(&targets, &cols);
+        let result = execute(selected, tool, if profile { rows } else { &[] })?;
+        let span = cols.len();
+        let len = if targets.len() == a.rows.len() {
+            result.width()
+        } else {
+            span.max(result.width())
+        };
+        let mut mapping: Vec<_> = (0..a.width()).map(Some).collect();
+        mapping.splice(
+            start..=end,
+            (0..len).map(|i| (i < span).then_some(start + i)),
+        );
+        a.meta.columns(&mapping);
+        for (i, row) in a.rows.iter_mut().enumerate() {
+            if row.seq.len() <= end {
+                row.seq.resize(end + 1, b'-')
+            }
+            if let Some(k) = targets.iter().position(|&x| x == i) {
+                let mut seq = result.rows[k].seq.clone();
+                seq.resize(len, b'-');
+                row.seq.splice(start..=end, seq);
+            } else {
+                row.seq
+                    .splice(end + 1..end + 1, std::iter::repeat_n(b'-', len - span));
+            }
+        }
+    }
+    Ok(a)
+}
+
+fn execute(mut a: Alignment, tool: Tool, profile: &[usize]) -> Result<Alignment> {
     if a.rows.len() < 2 {
         return Err("Alignment requires at least two sequences".into());
     }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut input = String::new();
+    let mut second = String::new();
     for (i, r) in a.rows.iter().enumerate() {
         let raw = r.text().replace('-', "");
         if raw.is_empty() {
             return Err(format!("{} contains only gaps", r.name));
         }
-        writeln!(input, ">sv{i}\n{raw}").unwrap();
+        let target = if profile.is_empty() || profile.contains(&i) {
+            &mut input
+        } else {
+            &mut second
+        };
+        writeln!(
+            target,
+            ">sv{i}\n{}",
+            if profile.is_empty() { &raw } else { r.text() }
+        )
+        .unwrap();
     }
     fs::write(dir.path().join("in.fa"), input).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(tool.binary());
     cmd.current_dir(dir.path());
     match tool {
+        Tool::Clustal if !profile.is_empty() => {
+            fs::write(dir.path().join("second.fa"), second).map_err(|e| e.to_string())?;
+            cmd.args([
+                "--p1=in.fa",
+                "--p2=second.fa",
+                "-o",
+                "out.fa",
+                "--outfmt=fasta",
+            ])
+        }
         Tool::Clustal => cmd.args(["-i", "in.fa", "-o", "out.fa", "--outfmt=fasta"]),
         Tool::Muscle => cmd.args(["-align", "in.fa", "-output", "out.fa"]),
         Tool::Mafft => cmd.args(["--auto", "in.fa"]),

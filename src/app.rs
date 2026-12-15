@@ -52,7 +52,10 @@ pub enum Action {
     Up,
     Down,
     Trim,
-    Translate,
+    Protein(usize),
+    Stats(bool),
+    Concatenate,
+    Region(bool, bool),
     Align(Tool),
     View(Tab),
     Gap,
@@ -73,6 +76,7 @@ struct Snapshot {
     dirty: bool,
 }
 enum Dialog {
+    Report(String),
     Organize(crate::organize::Editor),
     Append,
     Settings(Box<SettingsDialog>),
@@ -82,12 +86,14 @@ enum Dialog {
     Help,
 }
 enum Output {
+    Report(String),
     Alignment(Alignment),
     Tree(Node),
 }
 type Job = mpsc::Receiver<Result<Output>>;
 pub struct App {
     pub a: Alignment,
+    pub nucleotide: Option<(Alignment, usize)>,
     pub prefs: Preferences,
     pub reference: Option<usize>,
     pub sites: Vec<Site>,
@@ -164,6 +170,7 @@ impl App {
         prefs.theme.apply(ctx);
         let mut app = Self {
             prefs,
+            nucleotide: None,
             reference: None,
             sites: a.sites_with(prefs.consensus),
             a,
@@ -278,6 +285,7 @@ impl App {
     }
     fn document(&mut self, a: Alignment, name: String) {
         self.a = a;
+        self.nucleotide = None;
         self.name = name;
         self.source = None;
         self.saved = None;
@@ -475,6 +483,8 @@ impl App {
     }
     fn save(&mut self, subset: bool, choose: bool) -> Result<()> {
         let tree = self.tab == Tab::Tree;
+        let preview = !tree && self.nucleotide.is_some();
+        let choose = choose || preview;
         let previous = if tree { &self.saved_tree } else { &self.saved };
         let path = if !choose && let Some(path) = previous {
             path.clone()
@@ -518,6 +528,9 @@ impl App {
             let original = self.source.as_ref().is_some_and(|src| {
                 path.exists() && src.canonicalize().ok() == path.canonicalize().ok()
             });
+            if original && preview {
+                return Err("Choose another file for the translated alignment".into());
+            }
             if original {
                 let warning = "Saving replaces the source. Compression and format-specific metadata may be lost.";
                 let answer = rfd::MessageDialog::new()
@@ -574,7 +587,7 @@ impl App {
         if tree {
             self.saved_tree = Some(path.clone());
             self.tree_dirty = false;
-        } else if !subset {
+        } else if !subset && !preview {
             self.saved = Some(path.clone());
             self.name = path
                 .file_name()
@@ -595,27 +608,19 @@ impl App {
         );
         Ok(())
     }
-    fn start(&mut self, ctx: &Context, tool: Option<Tool>) {
-        let a = self.a.clone();
+    fn start(
+        &mut self,
+        ctx: &Context,
+        message: String,
+        job: impl FnOnce() -> Result<Output> + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         self.job = Some(rx);
         let ctx = ctx.clone();
-        self.message(
-            if let Some(t) = tool {
-                format!("Running {}…", t.name())
-            } else {
-                "Building neighbor-joining tree…".into()
-            },
-            false,
-        );
+        self.message(message, false);
         std::thread::spawn(move || {
-            let result = if let Some(tool) = tool {
-                align::run(a, tool).map(Output::Alignment)
-            } else {
-                tree::join(&a).map(Output::Tree)
-            };
-            let _ = tx.send(result);
-            ctx.request_repaint();
+            let _ = tx.send(job());
+            ctx.request_repaint()
         });
     }
     fn poll(&mut self, ctx: &Context) {
@@ -630,6 +635,10 @@ impl App {
         };
         self.job = None;
         match result {
+            Ok(Output::Report(text)) => {
+                self.dialog = Some(Dialog::Report(text));
+                self.message("Statistics ready", false)
+            }
             Ok(Output::Tree(t)) => {
                 self.tree = Some(t);
                 self.tab = Tab::Tree;
@@ -666,7 +675,7 @@ impl App {
             return Ok(());
         }
         if self.tab == Tab::Alignment
-            && self.reference.is_some()
+            && (self.reference.is_some() || self.nucleotide.is_some())
             && !matches!(
                 action,
                 Quit | Open
@@ -681,10 +690,12 @@ impl App {
                     | Settings(_)
                     | View(_)
                     | Reference
+                    | Stats(_)
+                    | Protein(_)
                     | SelectAll
             )
         {
-            return Err("Reference view is read-only. Exit reference view to edit.".into());
+            return Err("This view is read-only. Return to the alignment to edit.".into());
         }
         match action {
             Settings(section) => {
@@ -725,7 +736,12 @@ impl App {
             }
             Save | SaveAs => self.save(false, matches!(action, SaveAs))?,
             ExportSelection => self.save(true, true)?,
-            View(Tab::Tree) if self.tree.is_none() => self.start(ctx, None),
+            View(Tab::Tree) if self.tree.is_none() => {
+                let a = self.a.clone();
+                self.start(ctx, "Building tree…".into(), move || {
+                    tree::join(&a).map(Output::Tree)
+                })
+            }
             View(t) => {
                 self.tab = t;
                 self.message(
@@ -793,7 +809,81 @@ impl App {
                     self.dialog = Some(Dialog::Edit);
                 }
             }
-            Align(t) => self.start(ctx, Some(t)),
+            Stats(selected) => {
+                let a = if selected {
+                    self.subset()
+                } else {
+                    self.a.clone()
+                };
+                self.start(ctx, "Computing statistics…".into(), move || {
+                    Ok(Output::Report(a.report()))
+                })
+            }
+            Concatenate => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Concatenate by exact sequence name")
+                    .pick_file()
+                {
+                    let formats::Document::Alignment(other, _) =
+                        formats::open_with_headers(&path, self.prefs.full_header)?
+                    else {
+                        return Err("Choose an alignment".into());
+                    };
+                    if !other.meta.extra.is_empty() && rfd::MessageDialog::new().set_title("Merge alignment data?").set_description("Custom NEXUS blocks from the second file will be omitted. Missing rows are filled with question marks.").set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Ok(())}
+                    self.change(|s| {
+                        s.a.concatenate(
+                            other,
+                            &path.file_stem().unwrap_or_default().to_string_lossy(),
+                        )
+                    })?
+                }
+            }
+            Protein(frame) => {
+                if !self.discard_tree() {
+                    return Ok(());
+                }
+                if let Some((dna, f)) = self.nucleotide.take() {
+                    self.a = dna;
+                    self.col = self.col * 3 + f
+                } else {
+                    let aa = self.a.translated(frame)?;
+                    self.nucleotide = Some((std::mem::replace(&mut self.a, aa), frame));
+                    self.col = self.col.saturating_sub(frame) / 3;
+                }
+                self.overwrite = false;
+                self.refresh(self.dirty);
+                self.message(
+                    if self.nucleotide.is_some() {
+                        "Protein preview · read only"
+                    } else {
+                        "Nucleotide alignment"
+                    },
+                    false,
+                )
+            }
+            Align(t) => {
+                let a = self.a.clone();
+                self.start(ctx, format!("Running {}…", t.name()), move || {
+                    align::run(a, t).map(Output::Alignment)
+                })
+            }
+            Region(selected, profile) => {
+                let rows = if selected {
+                    self.selection.clone()
+                } else {
+                    vec![]
+                };
+                let sites = self.marked();
+                let a = self.a.clone();
+                let t = if profile {
+                    Tool::Clustal
+                } else {
+                    self.prefs.aligner
+                };
+                self.start(ctx, format!("Running {}…", t.name()), move || {
+                    align::region(a, t, &rows, &sites, profile).map(Output::Alignment)
+                })
+            }
             _ => self.change(|s| {
                 let i = s.row;
                 let j = s.col;
@@ -855,10 +945,6 @@ impl App {
                     }
                     Reverse | Complement | ReverseComplement | ToRna | ToDna | Ungap => {
                         crate::organize::transform(s, action)?
-                    }
-                    Translate => {
-                        s.a = s.a.translated(0)?;
-                        s.col /= 3;
                     }
                     Up | Down => {
                         let to = if matches!(action, Up) {
@@ -973,6 +1059,42 @@ impl App {
         }
     }
     fn modal(&mut self, ctx: &Context) {
+        if let Some(Dialog::Report(text)) = &self.dialog {
+            let mut close = false;
+            let mut error = None;
+            let modal = Modal::new("stats".into()).show(ctx, |ui| {
+                ui.heading("Alignment statistics");
+                ui.label(
+                    "Comparisons use unambiguous residues. Gaps and missing calls are excluded.",
+                );
+                ScrollArea::both()
+                    .max_height(ctx.screen_rect().height() * 0.58)
+                    .max_width(700.)
+                    .show(ui, |ui| {
+                        ui.add(Label::new(RichText::new(text).monospace()).extend());
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Copy table").clicked() {
+                        ctx.copy_text(text.clone())
+                    }
+                    if ui.button("Save TSV…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("statistics.tsv")
+                            .save_file()
+                    {
+                        error = write_file(&path, text).err()
+                    }
+                    close = ui.button("Done").clicked()
+                });
+            });
+            if let Some(e) = error {
+                self.message(e, true)
+            }
+            if close || modal.should_close() {
+                self.dialog = None
+            }
+            return;
+        }
         if matches!(self.dialog, Some(Dialog::Organize(_)))
             && let Some(Dialog::Organize(mut editor)) = self.dialog.take()
         {
@@ -1424,6 +1546,18 @@ mod tests {
         app.col = 6;
         app.act(&ctx, Action::Replace(b'T')).unwrap();
         assert_eq!(app.col, 6);
+    }
+    #[test]
+    fn protein_preview_restores_source() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let original = app.a.clone();
+        app.act(&ctx, Action::Protein(1)).unwrap();
+        assert!(app.a.protein);
+        assert!(app.act(&ctx, Action::Delete).is_err());
+        app.act(&ctx, Action::Protein(0)).unwrap();
+        assert_eq!(app.a, original);
+        assert!(!app.dirty)
     }
     #[test]
     fn independent_tabs_and_groups() {
