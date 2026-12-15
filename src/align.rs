@@ -3,13 +3,21 @@ use crate::{Alignment, Result, formats};
 use std::fmt::Write;
 use std::{fs, path::PathBuf, process::Command};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     Clustal,
     Muscle,
     Mafft,
 }
 impl Tool {
+    pub const ALL: [Self; 3] = [Self::Clustal, Self::Muscle, Self::Mafft];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clustal => "Clustal Omega",
+            Self::Muscle => "MUSCLE 5",
+            Self::Mafft => "MAFFT",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Clustal => "clustalo",

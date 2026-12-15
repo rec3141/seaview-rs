@@ -1,5 +1,6 @@
 //! AppKit menu actions enter the same dispatch path as the toolbar.
 use crate::app::{Action, Tab};
+use crate::settings::Section;
 use eframe::egui::Context;
 use muda::{
     Menu, MenuEvent, MenuItem, PredefinedMenuItem as Native, Submenu,
@@ -27,6 +28,7 @@ impl MenuBar {
             true,
             &[
                 &Native::about(Some("About SeaView"), None),
+                &item("settings", "Settings…", Some(Code::Comma)),
                 &Native::separator(),
                 &Native::hide(None),
                 &Native::hide_others(None),
@@ -81,6 +83,9 @@ impl MenuBar {
                 &item("find", "Find…", Some(Code::KeyF)),
                 &item("add", "Add Sequence…", None),
                 &item("edit", "Edit Sequence…", None),
+                &item("duplicate", "Duplicate Sequence", Some(Code::KeyD)),
+                &item("consensus", "Add Consensus", None),
+                &item("consensus_settings", "Consensus Options…", None),
             ],
         )
         .unwrap();
@@ -91,6 +96,7 @@ impl MenuBar {
                 &item("alignment", "Alignment", Some(Code::Digit1)),
                 &item("tree", "Tree", Some(Code::Digit2)),
                 &item("dot", "Dot Plot", Some(Code::Digit3)),
+                &item("reference", "Toggle Reference View", Some(Code::KeyR)),
                 &Native::separator(),
                 &Native::fullscreen(None),
             ],
@@ -118,6 +124,11 @@ impl MenuBar {
     pub fn action(&self) -> Option<Action> {
         use Action::*;
         Some(match self.rx.try_recv().ok()?.as_str() {
+            "settings" => Settings(Section::Appearance),
+            "consensus_settings" => Settings(Section::Consensus),
+            "duplicate" => Duplicate,
+            "reference" => Reference,
+            "consensus" => AddConsensus,
             "new" => NewDocument,
             "open" => Open,
             "example" => Example,

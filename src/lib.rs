@@ -1,5 +1,6 @@
 //! Shared document model for the editor and command-line tools.
 pub mod align;
+pub mod consensus;
 pub mod formats;
 pub mod tree;
 
@@ -83,34 +84,7 @@ impl Alignment {
         self.rows.iter().map(|r| r.seq.len()).max().unwrap_or(0)
     }
     pub fn sites(&self) -> Vec<Site> {
-        (0..self.width())
-            .map(|i| {
-                let mut counts = [0usize; 128];
-                let (mut best, mut peak, mut gaps, mut distinct) = (b'-', 0, 0, 0);
-                for row in &self.rows {
-                    let b = row.at(i);
-                    if b == b'-' {
-                        gaps += 1;
-                        continue;
-                    }
-                    let n = &mut counts[b as usize];
-                    *n += 1;
-                    if *n == 1 {
-                        distinct += 1;
-                    }
-                    if *n > peak {
-                        best = b;
-                        peak = *n;
-                    }
-                }
-                Site {
-                    consensus: best,
-                    support: peak as f32 / self.rows.len() as f32,
-                    variable: distinct > 1,
-                    gaps,
-                }
-            })
-            .collect()
+        self.sites_with(consensus::Consensus::default())
     }
     pub fn insert_gap(&mut self, rows: &[usize], col: usize) {
         for &i in rows {

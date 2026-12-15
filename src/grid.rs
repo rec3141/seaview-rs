@@ -4,29 +4,37 @@ use crate::{
 };
 use eframe::egui::*;
 
-pub fn residue(b: u8, protein: bool, p: &Palette) -> (Color32, Color32) {
-    let group = if protein {
+pub fn residue(b: u8, protein: bool, p: &Palette, colors: &[usize; 4]) -> (Color32, Color32) {
+    let index = if protein {
         match b {
-            b'K' | b'R' => b'C',
-            b'D' | b'E' => b'T',
-            b'G' | b'P' => b'G',
-            b'S' | b'T' | b'N' | b'Q' => b'A',
-            b'A' | b'F' | b'I' | b'L' | b'M' | b'V' | b'W' => b'V',
-            b'H' | b'Y' | b'C' => b'Y',
-            _ => 0,
+            b'K' | b'R' => 1,
+            b'D' | b'E' => 3,
+            b'G' | b'P' => 2,
+            b'S' | b'T' | b'N' | b'Q' => 0,
+            b'A' | b'F' | b'I' | b'L' | b'M' | b'V' | b'W' => 4,
+            b'H' | b'Y' | b'C' => 5,
+            _ => 6,
         }
-    } else if b == b'U' {
-        b'T'
     } else {
-        b
+        match b {
+            b'A' => colors[0],
+            b'C' => colors[1],
+            b'G' => colors[2],
+            b'T' | b'U' => colors[3],
+            _ => 6,
+        }
     };
+    swatch(index, p)
+}
+
+pub fn swatch(group: usize, p: &Palette) -> (Color32, Color32) {
     let (bg, fg, db, df) = match group {
-        b'A' => (0xd7f3e9, 0x087957, 0x183e37, 0x6cdeb3),
-        b'C' => (0xdceaff, 0x215fb9, 0x1a3354, 0x83bbff),
-        b'G' => (0xffefcd, 0x9d600a, 0x463720, 0xffc967),
-        b'T' => (0xffe0e4, 0xbf394f, 0x462732, 0xff98a5),
-        b'V' if protein => (0xeae3ff, 0x7452b8, 0x332958, 0xc8adff),
-        b'Y' if protein => (0xcff2f5, 0x167887, 0x213f47, 0x94eaff),
+        0 => (0xd7f3e9, 0x087957, 0x183e37, 0x6cdeb3),
+        1 => (0xdceaff, 0x215fb9, 0x1a3354, 0x83bbff),
+        2 => (0xffefcd, 0x9d600a, 0x463720, 0xffc967),
+        3 => (0xffe0e4, 0xbf394f, 0x462732, 0xff98a5),
+        4 => (0xeae3ff, 0x7452b8, 0x332958, 0xc8adff),
+        5 => (0xcff2f5, 0x167887, 0x213f47, 0x94eaff),
         _ => return (p.bg, p.muted),
     };
     if p.dark {
@@ -38,11 +46,14 @@ pub fn residue(b: u8, protein: bool, p: &Palette) -> (Color32, Color32) {
 
 pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
     let area = ui.max_rect();
-    let cw = (17. * a.zoom).round();
-    let rh = (24. * a.zoom).round();
-    let left = area.left() + if area.width() < 750. { 164. } else { 194. };
+    let cw = (17. * a.prefs.zoom).round();
+    let rh = (24. * a.prefs.zoom).round();
+    let left = area.left() + f32::from(a.prefs.name_width).min(area.width() * 0.5);
     let top = area.top() + 79.;
-    let grid = Rect::from_min_max(pos2(left, top), area.max - vec2(11., 56.));
+    let grid = Rect::from_min_max(
+        pos2(left, top),
+        area.max - vec2(11., if a.prefs.overview { 56. } else { 11. }),
+    );
     let cols = a.sites.len();
     let rows = a.a.rows.len();
     let size = vec2(cw * cols as f32, rh * rows as f32);
@@ -54,7 +65,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
         let scroll = ui.input(|i| i.smooth_scroll_delta);
         a.scroll -= scroll;
         if ui.input(|i| i.zoom_delta() != 1.) {
-            a.zoom = (a.zoom * ui.input(|i| i.zoom_delta())).clamp(0.6, 2.);
+            a.prefs.zoom = (a.prefs.zoom * ui.input(|i| i.zoom_delta())).clamp(0.6, 2.);
         }
     }
     if a.reveal {
@@ -73,7 +84,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
         && (response.clicked() || response.dragged())
     {
         let start = origin.unwrap_or(pt);
-        if overview.contains(start) {
+        if a.prefs.overview && overview.contains(start) {
             a.scroll.x = (pt.x - overview.left()) / overview.width() * size.x - grid.width() / 2.;
         } else if vert.contains(start) {
             a.scroll.y = (pt.y - grid.top()) / grid.height() * size.y - grid.height() / 2.;
@@ -134,7 +145,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
     label(top - 39., "Consensus");
     label(top - 15., "Conservation");
     let head = paint.with_clip_rect(Rect::from_min_max(pos2(left, area.top()), grid.right_top()));
-    let cell_font = FontId::monospace((14. * a.zoom).round());
+    let cell_font = FontId::monospace((14. * a.prefs.zoom).round());
     for j in first..last {
         let x = x0 + j as f32 * cw;
         let mid = x + cw * 0.5;
@@ -200,8 +211,11 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
         let r = &a.a.rows[i];
         let y = y0 + rh * i as f32;
         let selected = a.selection.contains(&i);
+        let reference = a.reference == Some(i);
         let name_rect = Rect::from_min_size(pos2(area.left(), y), vec2(left - area.left(), rh));
-        if selected {
+        if reference {
+            names.rect_filled(name_rect, 0, p.blue);
+        } else if selected {
             names.rect_filled(name_rect, 0, p.highlight);
             names.rect_filled(Rect::from_min_size(name_rect.min, vec2(3., rh)), 0, p.blue);
         } else if i % 2 == 1 {
@@ -210,28 +224,49 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
         names.text(
             pos2(area.left() + 33., y + rh / 2.),
             Align2::RIGHT_CENTER,
-            (i + 1).to_string(),
-            FontId::monospace((11. * a.zoom).min(14.)),
-            p.muted,
+            if reference {
+                "REF".into()
+            } else {
+                (i + 1).to_string()
+            },
+            FontId::monospace((11. * a.prefs.zoom).min(14.)),
+            if reference { Color32::WHITE } else { p.muted },
         );
         names.text(
             pos2(area.left() + 45., y + rh / 2.),
             Align2::LEFT_CENTER,
             &r.name,
-            FontId::proportional((13.5 * a.zoom).clamp(11., 16.)),
-            if selected { p.blue } else { p.text },
+            FontId::proportional((13.5 * a.prefs.zoom).clamp(11., 16.)),
+            if reference {
+                Color32::WHITE
+            } else if selected {
+                p.blue
+            } else {
+                p.text
+            },
         );
         for j in first..last {
             let x = x0 + j as f32 * cw;
             let rect = Rect::from_min_size(pos2(x, y), vec2(cw, rh));
             let b = r.at(j);
-            let (mut bg, mut fg) = residue(b, a.a.protein, p);
-            let mut ch = b as char;
-            if a.colors == Colors::Plain {
+            let (mut bg, mut fg) = residue(b, a.a.protein, p, &a.prefs.palette);
+            let mut ch = if a.prefs.lowercase {
+                r.seq.get(j).copied().unwrap_or(b)
+            } else {
+                b
+            } as char;
+            if !a.prefs.tiles {
+                bg = p.surface;
+            }
+            if a.prefs.colors == Colors::Plain {
                 bg = if i % 2 == 1 { p.bg } else { p.surface };
                 fg = p.text;
             }
-            if a.colors == Colors::Differences && b == a.sites[j].consensus && b != b'-' {
+            let same = match a.reference {
+                Some(idx) => idx != i && a.a.rows[idx].at(j) == b,
+                None => a.prefs.colors == Colors::Differences && b == a.sites[j].consensus,
+            };
+            if same && b != b'-' {
                 ch = '·';
                 bg = p.bg;
                 fg = p.muted;
@@ -297,7 +332,7 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
             p.muted.gamma_multiply(0.55),
         );
     }
-    if limit.x == 0. {
+    if !a.prefs.overview || limit.x == 0. {
         return;
     }
     paint.rect_filled(overview, 5, p.bg);

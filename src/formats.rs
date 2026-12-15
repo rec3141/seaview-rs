@@ -2,7 +2,7 @@ use crate::{Alignment, Result, Row};
 use std::collections::HashSet;
 use std::fmt::Write;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Format {
     Fasta,
     Nexus,
@@ -43,16 +43,23 @@ impl Format {
     }
 }
 pub fn parse(input: &str) -> Result<(Alignment, Format)> {
+    parse_with_headers(input, false)
+}
+pub fn parse_with_headers(input: &str, full_header: bool) -> Result<(Alignment, Format)> {
     let input = input.trim_start_matches('\u{feff}').trim();
     let first = input.lines().next().unwrap_or("").to_ascii_uppercase();
     let (rows, kind, fmt) = if first.starts_with('>') {
         let mut rows = vec![];
         for line in input.lines().map(str::trim) {
             if let Some(header) = line.strip_prefix('>') {
-                let (name, note) = header
-                    .trim()
-                    .split_once(char::is_whitespace)
-                    .unwrap_or((header.trim(), ""));
+                let (name, note) = if full_header {
+                    (header.trim(), "")
+                } else {
+                    header
+                        .trim()
+                        .split_once(char::is_whitespace)
+                        .unwrap_or((header.trim(), ""))
+                };
                 let mut row = Row::new(name);
                 row.note = note.trim().into();
                 rows.push(row);
@@ -307,6 +314,9 @@ fn checksum(seq: &str) -> usize {
 }
 
 pub fn encode(a: &Alignment, fmt: Format) -> Result<String> {
+    encode_with_headers(a, fmt, false)
+}
+pub fn encode_with_headers(a: &Alignment, fmt: Format, full_header: bool) -> Result<String> {
     use Format::*;
     let w = a.width();
     let n = a.rows.len();
@@ -315,7 +325,7 @@ pub fn encode(a: &Alignment, fmt: Format) -> Result<String> {
     let pad = |r: &Row| format!("{:-<width$}", r.text(), width = w);
     let quote = |s: &str| s.replace('\'', "''");
     let longest = a.rows.iter().map(|r| r.name.len()).max().unwrap_or(0) + 2;
-    if matches!(fmt, Clustal | Phylip | Msf | Fasta)
+    if (matches!(fmt, Clustal | Phylip | Msf) || (fmt == Fasta && !full_header))
         && a.rows.iter().any(|r| r.name.contains(char::is_whitespace))
     {
         return Err("Names with spaces require NEXUS or MASE".into());
@@ -416,6 +426,9 @@ pub enum Document {
 
 /// Detect compression and document type from the stream, including extensionless files.
 pub fn open(path: &std::path::Path) -> Result<Document> {
+    open_with_headers(path, false)
+}
+pub fn open_with_headers(path: &std::path::Path, full_header: bool) -> Result<Document> {
     use std::io::{BufRead, BufReader, Read};
     let mut reader =
         BufReader::new(std::fs::File::open(path).map_err(|e| format!("{} — {e}", path.display()))?);
@@ -437,6 +450,6 @@ pub fn open(path: &std::path::Path) -> Result<Document> {
     if s.starts_with(['(', '[']) {
         return crate::tree::parse(s).map(Document::Tree);
     }
-    let (a, f) = parse(s)?;
+    let (a, f) = parse_with_headers(s, full_header)?;
     Ok(Document::Alignment(a, f))
 }

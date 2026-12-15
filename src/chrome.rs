@@ -1,4 +1,5 @@
 use crate::app::{Action, App, Colors, Tab};
+use crate::settings::{self, Section};
 use Action::*;
 use eframe::egui::*;
 use seaview::align::Tool;
@@ -309,21 +310,23 @@ fn header(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "New from text…", NewDocument);
                 option(ui, a, "Save", Save);
                 option(ui, a, "Load example", Example);
+                option(ui, a, "Settings…", Settings(Section::Appearance));
                 option(ui, a, "Quick reference", Help);
                 ui.separator();
-                egui_theme(ui);
+                let old = a.prefs.theme;
+                settings::themes(ui, &mut a.prefs.theme);
+                if old != a.prefs.theme {
+                    a.prefs.theme.apply(ui.ctx());
+                }
             });
         });
     });
-}
-fn egui_theme(ui: &mut Ui) {
-    widgets::global_theme_preference_buttons(ui);
 }
 
 fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
     ui.horizontal_centered(|ui| match a.tab {
         Tab::Tree => {
-            ui.checkbox(&mut a.scaled, "Branch lengths");
+            ui.checkbox(&mut a.prefs.scaled, "Branch lengths");
             if ui.button("Reverse root").clicked() {
                 a.next = Some(Flip);
             }
@@ -345,12 +348,12 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                     });
             }
             ui.label("Exact match length");
-            ui.add(DragValue::new(&mut a.word).range(1..=50));
+            ui.add(DragValue::new(&mut a.prefs.word).range(1..=50));
         }
         Tab::Alignment => {
             for (enabled, key, action, title) in [
-                (a.can_undo(), "undo", Undo, "Undo"),
-                (a.can_redo(), "redo", Redo, "Redo"),
+                (a.reference.is_none() && a.can_undo(), "undo", Undo, "Undo"),
+                (a.reference.is_none() && a.can_redo(), "redo", Redo, "Redo"),
             ] {
                 ui.add_enabled_ui(enabled, |ui| {
                     if button(ui, p, key, "", 32., false)
@@ -362,14 +365,38 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 });
             }
             dropdown(ui, if a.overwrite { "Typing on" } else { "Edit" }, |ui| {
-                ui.checkbox(&mut a.overwrite, "Type to overwrite residues");
+                option(ui, a, "Select all rows", SelectAll);
+                option(ui, a, "Copy selected as FASTA", Copy);
+                option(ui, a, "Save selected…", ExportSelection);
                 ui.separator();
-                option(ui, a, "Insert gap", Gap);
-                option(ui, a, "Remove gap on left", Back);
-                option(ui, a, "Remove all-gap columns", Trim);
-                if a.range.is_some() {
-                    option(ui, a, "Delete marked columns", DeleteRange);
+                if a.reference.is_some() {
+                    option(ui, a, "Exit reference view", Reference);
+                    return;
                 }
+                ui.checkbox(&mut a.overwrite, "Type to overwrite residues");
+                ui.menu_button("Gaps and columns", |ui| {
+                    option(ui, a, "Insert gap", Gap);
+                    option(ui, a, "Remove gap on left", Back);
+                    option(ui, a, "Remove all-gap columns", Trim);
+                    if a.range.is_some() {
+                        option(ui, a, "Delete marked columns", DeleteRange);
+                    }
+                });
+                ui.separator();
+                option(ui, a, "Add sequence…", Add);
+                option(ui, a, "Edit current sequence…", Rename);
+                option(ui, a, "Duplicate current sequence", Duplicate);
+                ui.menu_button("Move row", |ui| {
+                    option(ui, a, "Move up", Up);
+                    option(ui, a, "Move down", Down);
+                });
+                option(ui, a, "Delete selected rows", Delete);
+                ui.separator();
+                ui.menu_button("Consensus", |ui| {
+                    let label = format!("Add consensus ({}%)", a.prefs.consensus.threshold);
+                    option(ui, a, &label, AddConsensus);
+                    option(ui, a, "Consensus options…", Settings(Section::Consensus));
+                });
                 option(
                     ui,
                     a,
@@ -380,50 +407,82 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                     },
                     ToggleKind,
                 );
-                ui.separator();
-                option(ui, a, "Add sequence…", Add);
-                option(ui, a, "Edit current sequence…", Rename);
-                option(ui, a, "Move row up", Up);
-                option(ui, a, "Move row down", Down);
-                option(ui, a, "Copy selected as FASTA", Copy);
-                option(ui, a, "Save selected…", ExportSelection);
-                option(ui, a, "Delete selected rows", Delete);
                 if !a.a.protein {
-                    ui.separator();
                     option(ui, a, "Translate to protein (frame 1)", Translate);
                 }
             });
-            dropdown(ui, "Align", |ui| {
-                ui.label(RichText::new("Align all with").color(p.muted));
-                for (t, name) in [
-                    (Tool::Clustal, "Clustal Omega"),
-                    (Tool::Muscle, "MUSCLE 5"),
-                    (Tool::Mafft, "MAFFT"),
-                ] {
-                    option(ui, a, name, Action::Align(t));
-                }
+            ui.add_enabled_ui(a.reference.is_none(), |ui| {
+                dropdown(ui, "Align", |ui| {
+                    let preferred = a.prefs.aligner;
+                    option(
+                        ui,
+                        a,
+                        &format!("Align all with {}", preferred.label()),
+                        Action::Align(preferred),
+                    );
+                    ui.separator();
+                    for t in Tool::ALL {
+                        if t != preferred {
+                            option(ui, a, t.label(), Action::Align(t));
+                        }
+                    }
+                    ui.separator();
+                    option(ui, a, "Files & tools…", Settings(Section::Files));
+                });
             });
             ui.separator();
-            ComboBox::from_id_salt("color")
-                .width(126.)
-                .selected_text(match a.colors {
+            let mode = if a.reference.is_some() {
+                "By reference"
+            } else {
+                match a.prefs.colors {
                     Colors::Residue => "By residue",
                     Colors::Differences => "Differences",
                     Colors::Plain => "Plain text",
-                })
+                }
+            };
+            ComboBox::from_id_salt("color")
+                .width(126.)
+                .selected_text(mode)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut a.colors, Colors::Residue, "By residue");
-                    ui.selectable_value(&mut a.colors, Colors::Differences, "Differences");
-                    ui.selectable_value(&mut a.colors, Colors::Plain, "Plain text");
+                    for (color, title) in [
+                        (Colors::Residue, "By residue"),
+                        (Colors::Differences, "Differences from consensus"),
+                        (Colors::Plain, "Plain text"),
+                    ] {
+                        if ui
+                            .selectable_label(
+                                a.reference.is_none() && a.prefs.colors == color,
+                                title,
+                            )
+                            .clicked()
+                        {
+                            a.prefs.colors = color;
+                            if a.reference.is_some() {
+                                a.next = Some(Reference);
+                            }
+                        }
+                    }
+                    option(
+                        ui,
+                        a,
+                        if a.reference.is_some() {
+                            "Exit reference view"
+                        } else {
+                            "Use selected row as reference"
+                        },
+                        Reference,
+                    );
+                    ui.separator();
+                    option(ui, a, "Display settings…", Settings(Section::Appearance));
                 });
             ui.with_layout(Layout::right_to_left(eframe::egui::Align::Center), |ui| {
-                if button(ui, p, "side", "", 34., a.side)
+                if button(ui, p, "side", "", 34., a.prefs.side)
                     .on_hover_text("Sequence inspector")
                     .clicked()
                 {
-                    a.side = !a.side;
+                    a.prefs.side = !a.prefs.side;
                 }
-                zoom(ui, &mut a.zoom);
+                zoom(ui, &mut a.prefs.zoom);
                 ui.separator();
                 let r = ui.add(
                     TextEdit::singleline(&mut a.query)
@@ -484,7 +543,7 @@ fn inspector(ui: &mut Ui, a: &mut App, p: &Palette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Sequence").size(16.).strong());
         ui.with_layout(Layout::right_to_left(eframe::egui::Align::Center), |ui| {
-            if ui.small_button("Edit").clicked() {
+            if a.reference.is_none() && ui.small_button("Edit").clicked() {
                 a.next = Some(Rename);
             }
         });
@@ -522,7 +581,7 @@ fn inspector(ui: &mut Ui, a: &mut App, p: &Palette) {
                 r.left_center() + vec2(30., -4.),
                 r.right_center() - vec2(38., -4.),
             );
-            let c = crate::grid::residue(b, false, p).1;
+            let c = crate::grid::residue(b, false, p, &a.prefs.palette).1;
             ui.painter().text(
                 r.left_center(),
                 Align2::LEFT_CENTER,
@@ -627,7 +686,7 @@ pub fn show(ctx: &Context, a: &mut App) {
                 }
             });
         });
-    if a.side && a.tab == Tab::Alignment {
+    if a.prefs.side && a.tab == Tab::Alignment {
         SidePanel::right("inspector")
             .exact_width(232.)
             .resizable(false)

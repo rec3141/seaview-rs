@@ -138,3 +138,37 @@ fn quoted_info_and_newick() {
     assert_eq!(tree::parse(&n.newick()).unwrap(), n);
     assert!(encode(&a, Format::Phylip).is_err());
 }
+
+#[test]
+fn configurable_consensus_has_stable_ties_and_explicit_gaps() {
+    use seaview::consensus::Consensus;
+    let mut a = parse(">a\nAA-GU-C\n>b\nG--AU-\n>c\nA--CU-").unwrap().0;
+    a.protein = false;
+    let mut c = Consensus::default();
+    assert_eq!(a.consensus_row(&[0, 1, 2], c).text(), "AA-NU-C");
+    c.count_gaps = true;
+    assert_eq!(a.consensus_row(&[0, 1, 2], c).text(), "A--NU-C");
+    c.threshold = 70;
+    assert_eq!(a.consensus_row(&[0, 1, 2], c).text(), "NN-NU-C");
+    c.count_gaps = false;
+    c.iupac = true;
+    assert_eq!(a.consensus_row(&[0, 1, 2], c).text(), "RA-VU-C");
+    assert_eq!(a.consensus_row(&[2, 1, 0], c).text(), "RA-VU-C");
+    assert_eq!(a.consensus_row(&[0, 1], c).text(), "RA-RU-C");
+    let p = parse(">a\nDFV\n>b\nDPV").unwrap().0;
+    assert_eq!(p.consensus_row(&[0, 1], c).text(), "DXV");
+}
+
+#[test]
+fn full_fasta_header_mode_roundtrips_and_does_not_change_cli_default() {
+    use seaview::formats::{encode_with_headers, parse_with_headers};
+    let raw = ">North Sea A\nATC\n>North Sea B\nACG\n";
+    let (default, _) = parse(raw).unwrap();
+    assert_eq!(default.rows[0].name, "North");
+    assert_eq!(default.rows[0].note, "Sea A");
+    let (full, fmt) = parse_with_headers(raw, true).unwrap();
+    assert_eq!(full.rows[0].name, "North Sea A");
+    assert!(full.rows[0].note.is_empty());
+    assert_eq!(encode_with_headers(&full, fmt, true).unwrap(), raw);
+    assert!(encode_with_headers(&full, Format::Phylip, true).is_err());
+}

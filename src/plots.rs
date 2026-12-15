@@ -77,7 +77,7 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
                 vec2(width + 50., step * root.leaves() as f32 + 40.),
                 Sense::hover(),
             );
-            let scaled = a.scaled && root.height(true) > 0.;
+            let scaled = a.prefs.scaled && root.height(true) > 0.;
             let mut layout = LayoutTree {
                 ui,
                 p,
@@ -98,7 +98,7 @@ pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
 pub fn dot(ui: &mut Ui, a: &mut App, p: &Palette) {
     let [x, y] = a.pair;
     let (rx, ry) = (&a.a.rows[x], &a.a.rows[y]);
-    let k = a.word;
+    let k = a.prefs.word;
     ui.add_space(12.);
     ui.horizontal_centered(|ui| {
         ui.vertical_centered(|ui| {

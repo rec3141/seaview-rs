@@ -18,14 +18,15 @@ pub enum Tab {
     Tree,
     Dot,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Colors {
-    Residue,
-    Differences,
-    Plain,
-}
+pub use crate::settings::Colors;
+use crate::settings::{Preferences, Section, SettingsDialog};
 #[derive(Clone, Copy)]
 pub enum Action {
+    Settings(Section),
+    Reference,
+    SelectAll,
+    Duplicate,
+    AddConsensus,
     Open,
     NewDocument,
     DeleteRange,
@@ -63,6 +64,7 @@ struct Snapshot {
     dirty: bool,
 }
 enum Dialog {
+    Settings(SettingsDialog),
     Document,
     New,
     Edit,
@@ -75,6 +77,8 @@ enum Output {
 type Job = mpsc::Receiver<Result<Output>>;
 pub struct App {
     pub a: Alignment,
+    pub prefs: Preferences,
+    pub reference: Option<usize>,
     pub sites: Vec<Site>,
     pub row: usize,
     pub col: usize,
@@ -83,9 +87,6 @@ pub struct App {
     pub name: String,
     pub dirty: bool,
     pub tab: Tab,
-    pub colors: Colors,
-    pub side: bool,
-    pub zoom: f32,
     pub scroll: Vec2,
     pub reveal: bool,
     pub query: String,
@@ -95,11 +96,9 @@ pub struct App {
     pub overwrite: bool,
     pub tree: Option<Node>,
     pub standalone: bool,
-    pub scaled: bool,
     pub tree_zoom: f32,
     pub tree_dirty: bool,
     pub pair: [usize; 2],
-    pub word: usize,
     pub dot_cache: Option<(usize, usize, usize, TextureHandle)>,
     pub logo: TextureHandle,
     pub next: Option<Action>,
@@ -119,6 +118,21 @@ pub struct App {
     menu: crate::mac::MenuBar,
 }
 
+fn find_motif(seq: &[u8], start: usize, query: &str, skip_gaps: bool) -> Option<usize> {
+    let upper = seq.get(start..)?.to_ascii_uppercase();
+    let text = std::str::from_utf8(&upper).ok()?;
+    if !skip_gaps || query.contains('-') || !upper.contains(&b'-') {
+        return text.find(query).map(|offset| start + offset);
+    }
+    let offset = text.replace('-', "").find(query)?;
+    upper
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b != b'-')
+        .nth(offset)
+        .map(|(col, _)| start + col)
+}
+
 impl App {
     pub fn new(ctx: &Context, path: Option<PathBuf>) -> Self {
         crate::chrome::setup(ctx);
@@ -132,8 +146,13 @@ impl App {
             TextureOptions::LINEAR,
         );
         let (a, _) = formats::parse(include_str!("../examples/example.nxs")).unwrap();
+        let loaded = Preferences::load();
+        let prefs = loaded.as_ref().copied().unwrap_or_default();
+        prefs.theme.apply(ctx);
         let mut app = Self {
-            sites: a.sites(),
+            prefs,
+            reference: None,
+            sites: a.sites_with(prefs.consensus),
             a,
             row: 0,
             col: 9,
@@ -142,9 +161,6 @@ impl App {
             name: "example.nxs".into(),
             dirty: false,
             tab: Tab::Alignment,
-            colors: Colors::Residue,
-            side: true,
-            zoom: 1.,
             scroll: Vec2::ZERO,
             reveal: true,
             query: String::new(),
@@ -154,11 +170,9 @@ impl App {
             overwrite: false,
             tree: None,
             standalone: false,
-            scaled: true,
             tree_zoom: 1.,
             tree_dirty: false,
             pair: [0, 1],
-            word: 5,
             dot_cache: None,
             logo,
             next: None,
@@ -177,6 +191,9 @@ impl App {
             #[cfg(target_os = "macos")]
             menu: crate::mac::MenuBar::new(ctx),
         };
+        if let Err(e) = loaded {
+            app.message(format!("Using default settings — {e}"), true);
+        }
         if let Some(p) = path
             && let Err(e) = app.load(&p)
         {
@@ -209,7 +226,7 @@ impl App {
             == rfd::MessageDialogResult::Ok
     }
     fn load(&mut self, path: &Path) -> Result<()> {
-        let doc = formats::open(path)?;
+        let doc = formats::open_with_headers(path, self.prefs.full_header)?;
         if !self.confirm() {
             return Ok(());
         }
@@ -260,7 +277,8 @@ impl App {
         self.refresh(false);
     }
     fn refresh(&mut self, dirty: bool) {
-        self.sites = self.a.sites();
+        self.reference = None;
+        self.sites = self.a.sites_with(self.prefs.consensus);
         self.row = self.row.min(self.a.rows.len() - 1);
         self.col = self.col.min(self.sites.len() - 1);
         self.selection.retain(|&r| r < self.a.rows.len());
@@ -424,10 +442,7 @@ impl App {
             } else {
                 0
             };
-            let found = r.text()[start..]
-                .to_ascii_uppercase()
-                .find(&q)
-                .map(|x| x + start)
+            let found = find_motif(&r.seq, start, &q, self.prefs.ignore_gaps)
                 .or_else(|| (off > 0 && r.name.to_ascii_uppercase().contains(&q)).then_some(0));
             if let Some(j) = found {
                 self.select(i, Modifiers::NONE);
@@ -452,14 +467,15 @@ impl App {
             let ext = if tree {
                 "nwk"
             } else if subset
-                && self
-                    .selection
-                    .iter()
-                    .all(|&i| !self.a.rows[i].name.contains(char::is_whitespace))
+                && (self.prefs.full_header
+                    || self
+                        .selection
+                        .iter()
+                        .all(|&i| !self.a.rows[i].name.contains(char::is_whitespace)))
             {
                 "fasta"
             } else {
-                "nxs"
+                self.prefs.default_ext(&self.a)
             };
             let filename = format!(
                 "{stem}-{}.{ext}",
@@ -520,7 +536,7 @@ impl App {
             {
                 return Ok(());
             }
-            formats::encode(data, fmt)?
+            formats::encode_with_headers(data, fmt, self.prefs.full_header)?
         };
         write_file(&path, &text)?;
         if tree {
@@ -608,12 +624,42 @@ impl App {
         if self.standalone
             && !matches!(
                 action,
-                Quit | Save | SaveAs | Open | NewDocument | Example | Help | Flip
+                Quit | Save | SaveAs | Open | NewDocument | Example | Help | Flip | Settings(_)
             )
         {
             return Ok(());
         }
+        if self.tab == Tab::Alignment
+            && self.reference.is_some()
+            && !matches!(
+                action,
+                Quit | Open
+                    | NewDocument
+                    | Save
+                    | SaveAs
+                    | Example
+                    | Find
+                    | Copy
+                    | ExportSelection
+                    | Help
+                    | Settings(_)
+                    | View(_)
+                    | Reference
+                    | SelectAll
+            )
+        {
+            return Err("Reference view is read-only. Exit reference view to edit.".into());
+        }
         match action {
+            Settings(section) => {
+                self.dialog = Some(Dialog::Settings(SettingsDialog::new(
+                    self.prefs,
+                    section,
+                    &self.a,
+                    &self.selection,
+                    self.col,
+                )))
+            }
             Quit => {
                 if self.confirm() {
                     self.allow_close = true;
@@ -668,10 +714,29 @@ impl App {
                 }
             }
             _ if self.tab != Tab::Alignment => (),
+            Reference => {
+                if self.reference.take().is_some() {
+                    self.message("Reference view off", false);
+                } else {
+                    if self.selection.len() != 1 {
+                        return Err("Select one row as the reference".into());
+                    }
+                    self.reference = Some(self.row);
+                    self.overwrite = false;
+                    self.message(format!("Reference — {}", self.a.rows[self.row].name), false);
+                }
+            }
+            SelectAll => {
+                self.selection = (0..self.a.rows.len()).collect();
+            }
             Undo | Redo => self.history(matches!(action, Undo)),
             Find => self.focus_search = true,
             Copy => {
-                ctx.copy_text(formats::encode(&self.subset(), Format::Fasta)?);
+                ctx.copy_text(formats::encode_with_headers(
+                    &self.subset(),
+                    Format::Fasta,
+                    self.prefs.full_header,
+                )?);
                 self.message("Copied FASTA", false);
             }
             Add | Rename => {
@@ -694,6 +759,19 @@ impl App {
                 let i = s.row;
                 let j = s.col;
                 match action {
+                    Duplicate => {
+                        let mut row = s.a.rows[i].clone();
+                        row.name = s.a.unique_name(&format!("D_{}", row.name));
+                        s.row = i + 1;
+                        s.a.rows.insert(s.row, row);
+                        s.selection = vec![s.row];
+                    }
+                    AddConsensus => {
+                        let row = s.a.consensus_row(&s.selection, s.prefs.consensus);
+                        s.row = s.selection.iter().max().unwrap() + 1;
+                        s.a.rows.insert(s.row, row);
+                        s.selection = vec![s.row];
+                    }
                     Gap => {
                         s.a.insert_gap(&s.selection, j);
                         s.col += 1;
@@ -774,8 +852,17 @@ impl App {
                     pressed: true,
                     modifiers: m,
                     ..
+                } if m.command && key == Key::A && !typing => self.next = Some(SelectAll),
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: m,
+                    ..
                 } if m.command && !cfg!(target_os = "macos") => {
                     self.next = match key {
+                        Key::Comma => Some(Settings(Section::Appearance)),
+                        Key::R if !typing => Some(Reference),
+                        Key::D if !typing => Some(Duplicate),
                         Key::Q => Some(Quit),
                         Key::O => Some(Open),
                         Key::N => Some(NewDocument),
@@ -803,6 +890,9 @@ impl App {
                         Key::Space | Key::Minus => self.next = Some(Gap),
                         Key::Backspace | Key::Delete => self.next = Some(Back),
                         Key::Escape => {
+                            if self.reference.is_some() {
+                                self.next = Some(Reference);
+                            }
                             self.overwrite = false;
                             self.range = None;
                             self.selection = vec![self.row];
@@ -822,6 +912,22 @@ impl App {
         }
     }
     fn modal(&mut self, ctx: &Context) {
+        if let Some(Dialog::Settings(dialog)) = &mut self.dialog {
+            if let Some(choice) = dialog.show(ctx) {
+                self.dialog = None;
+                if let Some(prefs) = choice {
+                    if self.prefs.consensus != prefs.consensus {
+                        self.sites = self.a.sites_with(prefs.consensus);
+                    }
+                    self.prefs = prefs;
+                    self.prefs.theme.apply(ctx);
+                    self.reveal = true;
+                    self.message("Settings applied", false);
+                }
+                ctx.request_repaint();
+            }
+            return;
+        }
         let Some(d) = &self.dialog else { return };
         let new = matches!(d, Dialog::New);
         let document = matches!(d, Dialog::Document);
@@ -843,6 +949,8 @@ impl App {
                     ("Delete", "Remove a gap on the left."),
                     ("Arrow keys", "Move the cursor."),
                     ("Search", "Find a name, motif or #site."),
+                    ("Cmd / Ctrl + R", "Compare rows with a single reference."),
+                    ("Cmd / Ctrl + ,", "Open settings."),
                     ("Edit menu", "Enable typing to overwrite residues."),
                     ("Tree", "Click a branch point to rotate it."),
                     ("Save As", "Choose the format by extension."),
@@ -891,7 +999,7 @@ impl App {
             );
         });
         if apply && document {
-            match formats::parse(&self.draft_data) {
+            match formats::parse_with_headers(&self.draft_data, self.prefs.full_header) {
                 Ok((a, _)) if self.confirm() => {
                     self.document(a, "Untitled".into());
                     self.dirty = true;
@@ -976,6 +1084,63 @@ impl eframe::App for App {
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
+    #[test]
+    fn reference_is_pinned_and_read_only() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        app.act(&ctx, Action::Reference).unwrap();
+        app.select(1, Modifiers::NONE);
+        assert_eq!(app.reference, Some(0));
+        for action in [
+            Action::Gap,
+            Action::Delete,
+            Action::Duplicate,
+            Action::AddConsensus,
+            Action::Undo,
+            Action::Rename,
+        ] {
+            assert!(app.act(&ctx, action).is_err());
+        }
+        assert!(!app.dirty);
+        app.act(&ctx, Action::Reference).unwrap();
+        assert_eq!(app.reference, None);
+        app.act(&ctx, Action::Duplicate).unwrap();
+        assert_eq!(app.a.rows[2].name, "D_AB019540.AIF-1");
+        app.act(&ctx, Action::Undo).unwrap();
+        app.act(&ctx, Action::SelectAll).unwrap();
+        assert!(app.act(&ctx, Action::Reference).is_err());
+        assert_eq!(app.selection.len(), 54);
+    }
+
+    #[test]
+    fn consensus_uses_selected_rows_and_preserves_alignment_coordinates() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let data = formats::parse(">one\nATC\n>Consensus60\nGTC\n>three\nTAT")
+            .unwrap()
+            .0;
+        app.document(data.clone(), "test".into());
+        app.select(1, Modifiers::SHIFT);
+        app.range = Some((1, 2));
+        app.prefs.consensus.iupac = true;
+        app.act(&ctx, Action::AddConsensus).unwrap();
+        assert_eq!(app.a.rows[2].name, "Consensus60_2");
+        assert_eq!(app.a.rows[2].text(), "RTC");
+        assert_eq!(app.selection, vec![2]);
+        app.act(&ctx, Action::Undo).unwrap();
+        assert_eq!(app.a, data);
+        assert!(!app.dirty);
+    }
+
+    #[test]
+    fn motif_search_keeps_alignment_coordinates() {
+        let seq = b"---aG-cTT---AGCTT";
+        assert_eq!(find_motif(seq, 0, "AGC", true), Some(3));
+        assert_eq!(find_motif(seq, 4, "AGC", true), Some(12));
+        assert_eq!(find_motif(seq, 0, "AGC", false), Some(12));
+        assert_eq!(find_motif(seq, 0, "G-C", true), Some(4));
+    }
+
     #[test]
     fn undo_redo_reject_invalid_and_preserve_tree() {
         let ctx = Context::default();

@@ -4,6 +4,7 @@ mod grid;
 #[cfg(target_os = "macos")]
 mod mac;
 mod plots;
+mod settings;
 
 use eframe::egui;
 use seaview::{Result, align, formats, tree, write_file};
