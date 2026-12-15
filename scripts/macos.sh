@@ -25,7 +25,7 @@ if [[ ${1:-} == --universal ]]; then
     rustup target add aarch64-apple-darwin x86_64-apple-darwin
     cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
     lipo -create target/{aarch64,x86_64}-apple-darwin/release/seaview -output "$exe"
-    lipo -verify_arch arm64 x86_64 "$exe"
+    lipo "$exe" -verify_arch arm64 x86_64
 else
     cargo build --release --locked
     cp target/release/seaview "$exe"
