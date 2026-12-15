@@ -66,6 +66,11 @@ pub enum Action {
     Help,
     ExportSelection,
     Flip,
+    TreeUndo,
+    Reorder,
+    Embed,
+    LoadTree(Option<usize>),
+    Graphic(bool),
 }
 #[derive(Clone)]
 struct Snapshot {
@@ -113,6 +118,7 @@ pub struct App {
     pub error: bool,
     pub overwrite: bool,
     pub tree: Option<Node>,
+    pub view: crate::plots::View,
     pub standalone: bool,
     pub tree_zoom: f32,
     pub tree_dirty: bool,
@@ -190,6 +196,7 @@ impl App {
             error: false,
             overwrite: false,
             tree: None,
+            view: Default::default(),
             standalone: false,
             tree_zoom: 1.,
             tree_dirty: false,
@@ -263,6 +270,7 @@ impl App {
         match doc {
             formats::Document::Tree(t) => {
                 self.tree = Some(t);
+                self.view = Default::default();
                 self.name = name;
                 self.standalone = true;
                 self.tab = Tab::Tree;
@@ -317,6 +325,7 @@ impl App {
         self.range = None;
         self.mask.clear();
         self.tree = None;
+        self.view = Default::default();
         self.saved_tree = None;
         self.tree_dirty = false;
         self.tab = Tab::Alignment;
@@ -641,6 +650,7 @@ impl App {
             }
             Ok(Output::Tree(t)) => {
                 self.tree = Some(t);
+                self.view = Default::default();
                 self.tab = Tab::Tree;
                 self.message("Neighbor joining  ·  p-distance", false);
             }
@@ -669,7 +679,16 @@ impl App {
         if self.standalone
             && !matches!(
                 action,
-                Quit | Save | SaveAs | Open | NewDocument | Example | Help | Flip | Settings(_)
+                Quit | Save
+                    | SaveAs
+                    | Open
+                    | NewDocument
+                    | Example
+                    | Help
+                    | Flip
+                    | TreeUndo
+                    | Graphic(_)
+                    | Settings(_)
             )
         {
             return Ok(());
@@ -689,6 +708,7 @@ impl App {
                     | Help
                     | Settings(_)
                     | View(_)
+                    | LoadTree(_)
                     | Reference
                     | Stats(_)
                     | Protein(_)
@@ -736,6 +756,34 @@ impl App {
             }
             Save | SaveAs => self.save(false, matches!(action, SaveAs))?,
             ExportSelection => self.save(true, true)?,
+            LoadTree(which) => {
+                if !self.discard_tree() {
+                    return Ok(());
+                }
+                let tree = if let Some(i) = which {
+                    tree::parse(&self.a.meta.trees[i].1)?
+                } else {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_title("Link a Newick tree")
+                        .pick_file()
+                    else {
+                        return Ok(());
+                    };
+                    let formats::Document::Tree(t) = formats::open(&path)? else {
+                        return Err("Choose a Newick file".into());
+                    };
+                    t
+                };
+                self.tree = Some(tree);
+                self.view = Default::default();
+                self.saved_tree = None;
+                self.tree_dirty = false;
+                self.tab = Tab::Tree;
+                self.message("Linked tree", false);
+            }
+            View(Tab::Tree) if self.tree.is_none() && !self.a.meta.trees.is_empty() => {
+                return self.act(ctx, LoadTree(Some(0)));
+            }
             View(Tab::Tree) if self.tree.is_none() => {
                 let a = self.a.clone();
                 self.start(ctx, "Building tree…".into(), move || {
@@ -747,7 +795,7 @@ impl App {
                 self.message(
                     match t {
                         Tab::Alignment => "Alignment",
-                        Tab::Tree => "Neighbor joining  ·  p-distance",
+                        Tab::Tree => "Tree",
                         Tab::Dot => "Exact matches",
                     },
                     false,
@@ -756,8 +804,51 @@ impl App {
                     self.pair = [self.selection[0], self.selection[1]];
                 }
             }
+            Graphic(pdf) => crate::plots::export(self, pdf)?,
+            TreeUndo => {
+                if let Some(t) = self.view.undo.pop() {
+                    self.tree = Some(t);
+                    self.view.focus.clear();
+                    self.tree_dirty = true
+                }
+            }
+            Reorder | Embed => {
+                if self.nucleotide.is_some() || self.reference.is_some() {
+                    return Err("Return to the editable alignment first".into());
+                }
+                let tree = self.tree.clone().ok_or("No tree")?;
+                let dirty = std::mem::take(&mut self.tree_dirty);
+                let saved = self.saved_tree.take();
+                let view = std::mem::take(&mut self.view);
+                let result = self.change(|s| {
+                    if matches!(action, Embed) {
+                        let name = s.a.meta.trees.len() + 1;
+                        s.a.meta
+                            .trees
+                            .push((format!("Tree {name}"), tree.newick().trim().into()))
+                    } else {
+                        let order = s.a.tree_order(&tree)?;
+                        s.selection = order
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(j, i)| s.selection.contains(i).then_some(j))
+                            .collect();
+                        s.row = order.iter().position(|&x| x == s.row).unwrap();
+                        s.a = s.a.select_data(&order, &[]);
+                    }
+                    Ok(())
+                });
+                self.tree = Some(tree);
+                self.tree_dirty = dirty && (result.is_err() || !matches!(action, Embed));
+                self.saved_tree = saved;
+                self.view = view;
+                result?;
+                self.tab = Tab::Alignment;
+            }
             Flip => {
                 if let Some(n) = &mut self.tree {
+                    self.view.undo.push(n.clone());
+                    self.view.focus.clear();
                     n.flip(&[]);
                     self.tree_dirty = true;
                 }
@@ -1144,7 +1235,7 @@ impl App {
                     ("Cmd / Ctrl + R", "Compare rows with a single reference."),
                     ("Cmd / Ctrl + ,", "Open settings."),
                     ("Edit menu", "Enable typing to overwrite residues."),
-                    ("Tree", "Click a branch point to rotate it."),
+                    ("Tree", "Choose a tool, then click a node."),
                     ("Save As", "Choose the format by extension."),
                 ];
                 for (key, desc) in shortcuts {

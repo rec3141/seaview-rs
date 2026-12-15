@@ -59,3 +59,32 @@ fn align_regions_and_profiles() {
         assert_eq!(x.text().replace('-', ""), y.text().replace('-', ""))
     }
 }
+#[test]
+fn reroot_and_order() {
+    use seaview::tree;
+    let mut t = tree::parse("((a:1,b:2):3,(c:4,d:5):6);").unwrap();
+    t.reroot(&[0, 1]).unwrap();
+    assert_eq!(t.newick().trim(), "(b:1,(a:1,(c:4,d:5):9):1);");
+    let a = parse(">a\nAA\n>c\nAG\n>b\nAC\n>d\nAT").unwrap().0;
+    assert_eq!(a.tree_order(&t).unwrap(), vec![2, 0, 1, 3]);
+    assert!(t.reroot(&[4]).is_err());
+}
+#[test]
+fn vector_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("tree");
+    std::fs::write(&input, "((a:1,'B & C':1)98:1,d:2);").unwrap();
+    for (cmd, ext, key) in [("draw", "svg", "B &amp; C"), ("circular", "pdf", "%PDF-")] {
+        let path = dir.path().join(format!("tree.{ext}"));
+        assert!(
+            std::process::Command::new(env!("CARGO_BIN_EXE_seaview"))
+                .arg(cmd)
+                .arg(&input)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(String::from_utf8_lossy(&std::fs::read(path).unwrap()).contains(key));
+    }
+}

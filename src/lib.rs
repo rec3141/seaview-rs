@@ -208,7 +208,10 @@ pub fn codon(triplet: &[u8; 3]) -> u8 {
 }
 
 pub fn write_file(path: &Path, text: &str) -> Result<()> {
-    fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    write_bytes(path, text.as_bytes())
+}
+pub fn write_bytes(path: &Path, text: &[u8]) -> Result<()> {
+    fn save(path: &Path, text: &[u8]) -> std::io::Result<()> {
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -217,7 +220,7 @@ pub fn write_file(path: &Path, text: &str) -> Result<()> {
         if let Ok(meta) = std::fs::metadata(path) {
             tmp.as_file().set_permissions(meta.permissions())?;
         }
-        tmp.write_all(text.as_bytes())?;
+        tmp.write_all(text)?;
         tmp.as_file().sync_all()?;
         tmp.persist(path)?;
         Ok(())

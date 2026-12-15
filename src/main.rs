@@ -25,13 +25,24 @@ fn run() -> Result<()> {
             .first()
             .is_some_and(|s| s.to_string_lossy().starts_with('-'))
     {
-        const HELP: &str = "seaview [FILE]\nseaview convert|tree|translate|clustalo|muscle|mafft INPUT OUTPUT\nOutput alignment format follows the filename extension. Tree output is Newick.";
+        const HELP: &str = "seaview [FILE ...]\nseaview draw|circular TREE OUTPUT.svg|OUTPUT.pdf\nseaview convert|tree|translate|clustalo|muscle|mafft INPUT OUTPUT\nOutput alignment format follows the filename extension. Tree output is Newick.";
         if args.len() == 1 && matches!(args[0].to_str(), Some("-h" | "--help")) {
             println!("{HELP}");
             return Ok(());
         }
         if args.len() != 3 {
             return Err(HELP.into());
+        }
+        if matches!(args[0].to_str(), Some("draw" | "circular")) {
+            let formats::Document::Tree(t) = formats::open(&args[1])? else {
+                return Err("Expected Newick input".into());
+            };
+            let svg = plots::render(&t, args[0].to_str() == Some("circular"));
+            return match args[2].extension().and_then(|s| s.to_str()) {
+                Some("pdf") => seaview::write_bytes(&args[2], &plots::pdf(&svg)?),
+                Some("svg") => write_file(&args[2], &svg),
+                _ => Err("Use .svg or .pdf".into()),
+            };
         }
         let formats::Document::Alignment(a, _) = formats::open(&args[1])? else {
             return Err("Expected an alignment".into());

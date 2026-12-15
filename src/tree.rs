@@ -247,3 +247,99 @@ pub fn join(a: &Alignment) -> Result<Node> {
         children: nodes,
     })
 }
+
+impl Node {
+    pub fn at(&self, path: &[usize]) -> Option<&Node> {
+        path.iter().try_fold(self, |n, &i| n.children.get(i))
+    }
+    pub fn tips(&self) -> Vec<&str> {
+        fn visit<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
+            if n.children.is_empty() {
+                out.push(&n.label)
+            }
+            for c in &n.children {
+                visit(c, out)
+            }
+        }
+        let mut out = vec![];
+        visit(self, &mut out);
+        out
+    }
+    /// Split the selected edge at its midpoint. Lengths and numeric support follow edges.
+    pub fn reroot(&mut self, path: &[usize]) -> Result<()> {
+        if path.is_empty() || self.at(path).is_none() {
+            return Err("Choose a branch below the root".into());
+        }
+        let mut current = self.clone();
+        let mut above: Option<Node> = None;
+        for (step, &i) in path.iter().enumerate() {
+            let mut next = current.children.remove(i);
+            if let Some(parent) = above.take() {
+                current.children.push(parent)
+            }
+            if current.children.len() == 1 {
+                let mut child = current.children.remove(0);
+                child.length = match (child.length, next.length) {
+                    (Some(x), Some(y)) => Some(x + y),
+                    _ => None,
+                };
+                current = child;
+            } else {
+                current.length = next.length;
+                if current.label.parse::<f64>().is_ok() {
+                    current.label.clear()
+                }
+            }
+            if step + 1 == path.len() {
+                if current.children.is_empty() && next.children.is_empty()
+                    || path.len() == 1 && self.children.len() == 2
+                {
+                    return Ok(());
+                }
+                next.length = next.length.map(|l| l / 2.);
+                current.length = current.length.zip(next.length).map(|(x, y)| x - y);
+                *self = Node {
+                    label: String::new(),
+                    length: None,
+                    children: vec![next, current],
+                };
+                return Ok(());
+            }
+            if !next.children.is_empty() && next.label.parse::<f64>().is_ok() {
+                if !current.children.is_empty() && current.label.is_empty() {
+                    current.label = next.label.clone()
+                }
+                next.label.clear()
+            }
+            above = Some(current);
+            current = next
+        }
+        Ok(())
+    }
+}
+
+impl Alignment {
+    pub fn tree_order(&self, tree: &Node) -> Result<Vec<usize>> {
+        let mut index = std::collections::HashMap::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            if index.insert(&r.name[..], i).is_some() {
+                return Err("Row names must be unique".into());
+            }
+        }
+        let mut order = vec![];
+        for name in tree.tips() {
+            order.push(
+                index
+                    .remove(name)
+                    .ok_or_else(|| format!("Missing or duplicate tip — {name}"))?,
+            )
+        }
+        order.extend(
+            self.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| index.contains_key(&r.name[..]).then_some(i)),
+        );
+        Ok(order)
+    }
+}

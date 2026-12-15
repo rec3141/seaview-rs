@@ -324,14 +324,49 @@ fn header(ui: &mut Ui, a: &mut App, p: &Palette) {
     });
 }
 
+fn linked_trees(ui: &mut Ui, a: &mut App) {
+    option(ui, a, "Link Newick file…", LoadTree(None));
+    for i in 0..a.a.meta.trees.len() {
+        let label = format!("Show {}", a.a.meta.trees[i].0);
+        option(ui, a, &label, LoadTree(Some(i)));
+    }
+}
+
 fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
     ui.horizontal_centered(|ui| match a.tab {
         Tab::Tree => {
-            ui.checkbox(&mut a.prefs.scaled, "Branch lengths");
-            if ui.button("Reverse root").clicked() {
-                a.next = Some(Flip);
+            use crate::plots::Tool;
+            ui.selectable_value(&mut a.view.circular, false, "Rectangular");
+            ui.selectable_value(&mut a.view.circular, true, "Circular");
+            ui.separator();
+            ui.checkbox(&mut a.prefs.scaled, "Lengths");
+            ComboBox::from_id_salt("tree_tool")
+                .selected_text(a.view.tool.name())
+                .show_ui(ui, |ui| {
+                    for tool in [Tool::Rotate, Tool::Reroot, Tool::Select, Tool::Focus] {
+                        if !a.standalone || tool != Tool::Select {
+                            ui.selectable_value(&mut a.view.tool, tool, tool.name());
+                        }
+                    }
+                });
+            if !a.view.focus.is_empty() && ui.button("Full tree").clicked() {
+                a.view.focus.clear()
             }
-            ui.label(RichText::new("Click a node to rotate its branches").color(p.muted));
+            dropdown(ui, "Tree", |ui| {
+                ui.checkbox(&mut a.view.hide_support, "Hide internal labels");
+                option(ui, a, "Reverse root", Flip);
+                if !a.view.undo.is_empty() {
+                    option(ui, a, "Undo tree edit", TreeUndo)
+                }
+                if !a.standalone {
+                    option(ui, a, "Reorder rows by tree", Reorder);
+                    option(ui, a, "Store tree in alignment", Embed);
+                    linked_trees(ui, a);
+                }
+                ui.separator();
+                option(ui, a, "Export SVG…", Graphic(false));
+                option(ui, a, "Export PDF…", Graphic(true));
+            });
             ui.with_layout(Layout::right_to_left(eframe::egui::Align::Center), |ui| {
                 zoom(ui, &mut a.tree_zoom);
             });
@@ -370,6 +405,7 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "Copy selected as FASTA", Copy);
                 option(ui, a, "Save selected…", ExportSelection);
                 ui.separator();
+                ui.menu_button("Associated trees", |ui| linked_trees(ui, a));
                 option(ui, a, "Statistics · all rows", Stats(false));
                 option(ui, a, "Statistics · selection", Stats(true));
                 if a.nucleotide.is_some() {

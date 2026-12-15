@@ -1,100 +1,362 @@
 use crate::{app::App, chrome::Palette};
 use eframe::egui::*;
-use seaview::tree::Node;
+use seaview::{Result, tree::Node};
+use std::{collections::HashSet, f32::consts::TAU, fmt::Write};
 
-struct LayoutTree<'a> {
-    ui: &'a Ui,
-    p: &'a Palette,
-    scaled: bool,
-    step: f32,
-    scale: f32,
-    next: f32,
-    rotate: Option<Vec<usize>>,
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Rotate,
+    Reroot,
+    Select,
+    Focus,
 }
-impl LayoutTree<'_> {
-    fn branch(&mut self, n: &Node, x: f32, path: &mut Vec<usize>) -> f32 {
-        let draw = self.ui.painter();
-        let stroke = Stroke::new(1.4_f32, self.p.muted);
-        if n.children.is_empty() {
-            let y = self.next;
+impl Tool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rotate => "Rotate",
+            Self::Reroot => "Reroot",
+            Self::Select => "Select rows",
+            Self::Focus => "Show subtree",
+        }
+    }
+}
+#[derive(Default)]
+pub struct View {
+    pub circular: bool,
+    pub tool: Tool,
+    pub focus: Vec<usize>,
+    pub hide_support: bool,
+    pub undo: Vec<Node>,
+}
+struct Point {
+    at: Pos2,
+    label_pos: Pos2,
+    left: bool,
+    label: String,
+    tip: bool,
+    path: Vec<usize>,
+    selected: bool,
+}
+struct Diagram {
+    size: Vec2,
+    lines: Vec<[Pos2; 2]>,
+    points: Vec<Point>,
+    scale: f32,
+    step: f32,
+    circular: bool,
+    scaled: bool,
+    next: f32,
+    hide_support: bool,
+}
+impl Diagram {
+    fn position(&self, r: f32, k: f32) -> Pos2 {
+        if self.circular {
+            (self.size / 2. + Vec2::angled(k) * r).to_pos2()
+        } else {
+            pos2(24. + r, 24. + k)
+        }
+    }
+    fn visit(&mut self, n: &Node, r: f32, path: &mut Vec<usize>, selected: &HashSet<&str>) -> f32 {
+        let tip = n.children.is_empty();
+        let k = if tip {
+            let k = self.next;
             self.next += self.step;
-            draw.text(
-                pos2(x + 9., y),
-                Align2::LEFT_CENTER,
-                &n.label,
-                FontId::proportional(14.),
-                self.p.text,
-            );
-            draw.circle_filled(pos2(x, y), 3., self.p.blue);
-            return y;
-        }
-        let mut first = 0.;
-        let mut last = 0.;
-        for (i, c) in n.children.iter().enumerate() {
-            path.push(i);
-            let child_x = x + c.edge(self.scaled) * self.scale;
-            let y = self.branch(c, child_x, path);
-            path.pop();
-            if i == 0 {
-                first = y
+            k
+        } else {
+            let mut first = 0.;
+            let mut last = 0.;
+            for (i, c) in n.children.iter().enumerate() {
+                let end = r + c.edge(self.scaled) * self.scale;
+                path.push(i);
+                let k = self.visit(c, end, path, selected);
+                path.pop();
+                if i == 0 {
+                    first = k
+                }
+                last = k;
+                self.lines
+                    .push([self.position(r, k), self.position(end, k)]);
             }
-            last = y;
-            draw.hline(x..=child_x, y, stroke);
+            let segments = if self.circular {
+                ((last - first) * 32.).ceil().max(1.) as usize
+            } else {
+                1
+            };
+            for j in 0..segments {
+                let pos = |i| self.position(r, first + (last - first) * i as f32 / segments as f32);
+                self.lines.push([pos(j), pos(j + 1)])
+            }
+            (first + last) / 2.
+        };
+        let at = self.position(r, k);
+        let left = self.circular && k.cos() < 0.;
+        let label_pos = at + vec2(if left { -8. } else { 8. }, if tip { 0. } else { -7. });
+        self.points.push(Point {
+            at,
+            label_pos,
+            left,
+            label: if !tip && self.hide_support {
+                String::new()
+            } else {
+                n.label.clone()
+            },
+            tip,
+            path: path.clone(),
+            selected: tip && selected.contains(n.label.as_str()),
+        });
+        k
+    }
+    fn new(
+        root: &Node,
+        view: &View,
+        scaled: bool,
+        zoom: f32,
+        width: f32,
+        selected: &HashSet<&str>,
+    ) -> Self {
+        let circular = view.circular;
+        let n = root.leaves() as f32;
+        let margin = root
+            .tips()
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0) as f32
+            * 10.
+            + 40.;
+        let radius = ((width * 0.5 - margin).max(180.).max(n * 25. / TAU)) * zoom;
+        let span = if circular {
+            radius
+        } else {
+            (width - margin - 58.).max(300.) * zoom
+        };
+        let radius = radius.max(n * 4.6);
+        let size = if circular {
+            Vec2::splat((radius + margin) * 2.)
+        } else {
+            vec2(span + margin + 48., n * 25. * zoom + 48.)
+        };
+        let scaled = scaled && root.height(true) > 0.;
+        let mut d = Self {
+            size,
+            lines: vec![],
+            points: vec![],
+            scale: span / root.height(scaled).max(1e-12),
+            step: if circular { TAU / n } else { 25. * zoom },
+            circular,
+            scaled,
+            next: if circular { TAU / (2. * n) } else { 0. },
+            hide_support: view.hide_support,
+        };
+        d.visit(root, 0., &mut view.focus.clone(), selected);
+        if circular {
+            for left in [true, false] {
+                let mut side: Vec<_> = d
+                    .points
+                    .iter_mut()
+                    .filter(|p| p.tip && p.left == left)
+                    .collect();
+                side.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+                let step = 18.;
+                let count = side.len() as f32;
+                let center = size.x / 2.;
+                let mut y = center - radius.max(count * step / 2.);
+                let xmax = center + if left { -radius } else { radius };
+                for (i, p) in side.into_iter().enumerate() {
+                    let ymax =
+                        center + radius.max(count * step / 2.) - (count - i as f32 - 1.) * step;
+                    let end = pos2(xmax, p.at.y.max(y).min(ymax));
+                    d.lines.push([p.at, end]);
+                    p.label_pos = end + vec2(if left { -8. } else { 8. }, 0.);
+                    y = end.y + step;
+                }
+            }
         }
-        draw.vline(x, first..=last, stroke);
-        let y = (first + last) * 0.5;
-        let at = pos2(x, y);
-        let r = self
-            .ui
-            .interact(
-                Rect::from_center_size(at, vec2(12., 12.)),
-                self.ui.id().with(&path),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
-        draw.circle_filled(at, if r.hovered() { 5. } else { 3. }, self.p.blue);
-        if r.clicked() {
-            self.rotate = Some(path.clone())
-        }
-        draw.text(
-            at + vec2(5., 0.),
-            Align2::LEFT_CENTER,
-            &n.label,
-            FontId::proportional(11.),
-            self.p.muted,
+        d
+    }
+    fn svg(&self) -> String {
+        let mut s = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" font-family=\"Hack, monospace\"><rect width=\"100%\" height=\"100%\" fill=\"white\"/><path stroke=\"#63768a\" fill=\"none\" stroke-width=\"1.4\" d=\"",
+            self.size.x, self.size.y
         );
-        y
+        for [a, b] in &self.lines {
+            write!(s, "M{} {}L{} {} ", a.x, a.y, b.x, b.y).unwrap()
+        }
+        s.push_str("\"/>");
+        for p in &self.points {
+            let color = if p.selected { "#0864db" } else { "#18283e" };
+            let text = p
+                .label
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            writeln!(s,"<circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"#287bca\"/><text x=\"{}\" y=\"{}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{color}\">{text}</text>",p.at.x,p.at.y,p.label_pos.x,p.label_pos.y+4.,if p.left{"end"}else{"start"},if p.tip{14}else{11}).unwrap();
+        }
+        s.push_str("</svg>");
+        s
+    }
+}
+pub fn render(root: &Node, circular: bool) -> String {
+    Diagram::new(
+        root,
+        &View {
+            circular,
+            ..Default::default()
+        },
+        true,
+        1.,
+        1000.,
+        &HashSet::new(),
+    )
+    .svg()
+}
+pub fn pdf(svg: &str) -> Result<Vec<u8>> {
+    use svg2pdf::usvg;
+    let mut options = usvg::Options::default();
+    options
+        .fontdb_mut()
+        .load_font_data(epaint_default_fonts::HACK_REGULAR.to_vec());
+    options.fontdb_mut().set_monospace_family("Hack");
+    let tree = usvg::Tree::from_str(svg, &options).map_err(|e| e.to_string())?;
+    svg2pdf::to_pdf(&tree, Default::default(), Default::default()).map_err(|e| e.to_string())
+}
+fn diagram(a: &App, width: f32) -> Option<Diagram> {
+    let root = a.tree.as_ref()?.at(&a.view.focus)?;
+    let mut names = HashSet::new();
+    if !a.standalone {
+        names.extend(a.selection.iter().map(|&i| a.a.rows[i].name.as_str()))
+    }
+    Some(Diagram::new(
+        root,
+        &a.view,
+        a.prefs.scaled,
+        a.tree_zoom,
+        width,
+        &names,
+    ))
+}
+pub fn export(a: &App, pdf_file: bool) -> Result<()> {
+    let ext = if pdf_file { "pdf" } else { "svg" };
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name(format!("tree.{ext}"))
+        .add_filter("Tree graphic", &[ext])
+        .save_file()
+    else {
+        return Ok(());
+    };
+    let svg = diagram(a, 1000.).ok_or("No tree")?.svg();
+    if pdf_file {
+        seaview::write_bytes(&path, &pdf(&svg)?)
+    } else {
+        seaview::write_file(&path, &svg)
     }
 }
 pub fn tree(ui: &mut Ui, a: &mut App, p: &Palette) {
-    let Some(root) = &mut a.tree else { return };
-    let width = (ui.available_width() - 50.).max(650.) * a.tree_zoom;
-    let step = 25. * a.tree_zoom;
+    let Some(d) = diagram(a, ui.available_width() - 18.) else {
+        return;
+    };
+    let mut click = None;
     ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(
-                vec2(width + 50., step * root.leaves() as f32 + 40.),
-                Sense::hover(),
-            );
-            let scaled = a.prefs.scaled && root.height(true) > 0.;
-            let mut layout = LayoutTree {
-                ui,
-                p,
-                scaled,
-                scale: (width - 190.) / root.height(scaled).max(1e-12),
-                step,
-                next: rect.top() + 28.,
-                rotate: None,
-            };
-            layout.branch(root, rect.left() + 30., &mut vec![]);
-            if let Some(path) = layout.rotate {
-                root.flip(&path);
-                a.tree_dirty = true;
+            let (area, _) = ui.allocate_exact_size(d.size, Sense::hover());
+            let origin = area.min.to_vec2();
+            let paint = ui.painter();
+            for [x, y] in d.lines {
+                paint.line_segment([x + origin, y + origin], Stroke::new(1.4_f32, p.muted));
+            }
+            for node in d.points {
+                let pos = origin.to_pos2() + node.at.to_vec2();
+                let label = paint.text(
+                    node.label_pos + origin,
+                    if node.left {
+                        Align2::RIGHT_CENTER
+                    } else {
+                        Align2::LEFT_CENTER
+                    },
+                    &node.label,
+                    FontId::proportional(if node.tip { 14. } else { 11. }),
+                    if node.selected {
+                        p.blue
+                    } else if node.tip {
+                        p.text
+                    } else {
+                        p.muted
+                    },
+                );
+                let hit = Rect::from_center_size(pos, Vec2::splat(14.));
+                if node.tip
+                    && ui
+                        .interact(label, ui.id().with(("label", &node.path)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                {
+                    click = Some((node.path.clone(), true))
+                }
+                let r = ui
+                    .interact(hit, ui.id().with(&node.path), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                paint.circle_filled(
+                    pos,
+                    if r.hovered() || node.selected { 5. } else { 3. },
+                    if node.selected || !node.tip {
+                        p.blue
+                    } else {
+                        p.muted
+                    },
+                );
+                if r.clicked() {
+                    click = Some((node.path, node.tip))
+                }
             }
         });
+    if let Some((path, tip)) = click {
+        let tool = if tip && a.view.tool == Tool::Rotate {
+            Tool::Select
+        } else {
+            a.view.tool
+        };
+        let root = a.tree.as_mut().unwrap();
+        match tool {
+            Tool::Focus => a.view.focus = path,
+            Tool::Select if a.standalone => {
+                a.message("Open a tree from an alignment to link rows", false)
+            }
+            Tool::Select => {
+                let tips = root.at(&path).unwrap().tips();
+                let rows: Vec<_> =
+                    a.a.rows
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, r)| tips.contains(&r.name.as_str()).then_some(i))
+                        .collect();
+                if rows.is_empty() {
+                    a.message("No matching row names", true)
+                } else {
+                    a.select(rows[0], Modifiers::NONE);
+                    a.selection = rows;
+                    a.reveal = true;
+                    a.message(format!("{} linked rows selected", a.selection.len()), false)
+                }
+            }
+            Tool::Rotate | Tool::Reroot => {
+                let prev = root.clone();
+                if tool == Tool::Rotate {
+                    root.flip(&path)
+                } else if let Err(e) = root.reroot(&path) {
+                    a.message(e, true);
+                    return;
+                }
+                if *root != prev {
+                    a.view.undo.push(prev);
+                    a.tree_dirty = true;
+                    a.view.focus.clear()
+                }
+            }
+        }
+    }
 }
-
 pub fn dot(ui: &mut Ui, a: &mut App, p: &Palette) {
     let [x, y] = a.pair;
     let (rx, ry) = (&a.a.rows[x], &a.a.rows[y]);
