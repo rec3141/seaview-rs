@@ -1,0 +1,70 @@
+mod app;
+mod chrome;
+mod grid;
+#[cfg(target_os = "macos")]
+mod mac;
+mod plots;
+
+use eframe::egui;
+use seaview::{Result, align, formats, tree, write_file};
+use std::path::PathBuf;
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("SeaView — {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if args.len() > 1
+        || args
+            .first()
+            .is_some_and(|s| s.to_string_lossy().starts_with('-'))
+    {
+        const HELP: &str = "seaview [FILE]\nseaview convert|tree|translate|clustalo|muscle|mafft INPUT OUTPUT\nOutput alignment format follows the filename extension. Tree output is Newick.";
+        if args.len() == 1 && matches!(args[0].to_str(), Some("-h" | "--help")) {
+            println!("{HELP}");
+            return Ok(());
+        }
+        if args.len() != 3 {
+            return Err(HELP.into());
+        }
+        let formats::Document::Alignment(a, _) = formats::open(&args[1])? else {
+            return Err("Expected an alignment".into());
+        };
+        let output = &args[2];
+        let a = match args[0].to_str() {
+            Some("tree") => return write_file(output, &tree::join(&a)?.newick()),
+            Some("convert") => a,
+            Some("translate") => a.translated(0)?,
+            Some("clustalo") => align::run(a, align::Tool::Clustal)?,
+            Some("muscle") => align::run(a, align::Tool::Muscle)?,
+            Some("mafft") => align::run(a, align::Tool::Mafft)?,
+            _ => return Err(HELP.into()),
+        };
+        let f = formats::Format::by_ext(output.extension().and_then(|v| v.to_str()).unwrap_or(""))?;
+        return write_file(output, &formats::encode(&a, f)?);
+    }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/SeaView.png"))
+        .map_err(|e| e.to_string())?;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1250., 790.])
+            .with_min_inner_size([880., 560.])
+            .with_icon(icon),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "SeaView",
+        options,
+        Box::new(move |cc| {
+            Ok(Box::new(app::App::new(
+                &cc.egui_ctx,
+                args.into_iter().next(),
+            )))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}

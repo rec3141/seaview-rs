@@ -1,0 +1,1043 @@
+use eframe::egui::*;
+use seaview::{
+    Alignment, Result, Row, Site,
+    align::{self, Tool},
+    formats::{self, Format},
+    tree::{self, Node},
+    write_file,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Alignment,
+    Tree,
+    Dot,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Colors {
+    Residue,
+    Differences,
+    Plain,
+}
+#[derive(Clone, Copy)]
+pub enum Action {
+    Open,
+    NewDocument,
+    DeleteRange,
+    ToggleKind,
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Find,
+    Copy,
+    Add,
+    Rename,
+    Delete,
+    Up,
+    Down,
+    Trim,
+    Translate,
+    Align(Tool),
+    View(Tab),
+    Gap,
+    Back,
+    Replace(u8),
+    Quit,
+    Example,
+    Help,
+    ExportSelection,
+    Flip,
+}
+#[derive(Clone)]
+struct Snapshot {
+    a: Alignment,
+    row: usize,
+    col: usize,
+    selection: Vec<usize>,
+    dirty: bool,
+}
+enum Dialog {
+    Document,
+    New,
+    Edit,
+    Help,
+}
+enum Output {
+    Alignment(Alignment),
+    Tree(Node),
+}
+type Job = mpsc::Receiver<Result<Output>>;
+pub struct App {
+    pub a: Alignment,
+    pub sites: Vec<Site>,
+    pub row: usize,
+    pub col: usize,
+    pub selection: Vec<usize>,
+    pub range: Option<(usize, usize)>,
+    pub name: String,
+    pub dirty: bool,
+    pub tab: Tab,
+    pub colors: Colors,
+    pub side: bool,
+    pub zoom: f32,
+    pub scroll: Vec2,
+    pub reveal: bool,
+    pub query: String,
+    pub focus_search: bool,
+    pub status: String,
+    pub error: bool,
+    pub overwrite: bool,
+    pub tree: Option<Node>,
+    pub standalone: bool,
+    pub scaled: bool,
+    pub tree_zoom: f32,
+    pub tree_dirty: bool,
+    pub pair: [usize; 2],
+    pub word: usize,
+    pub dot_cache: Option<(usize, usize, usize, TextureHandle)>,
+    pub logo: TextureHandle,
+    pub next: Option<Action>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    job: Option<Job>,
+    dialog: Option<Dialog>,
+    draft_name: String,
+    draft_data: String,
+    draft_note: String,
+    allow_close: bool,
+    saved: Option<PathBuf>,
+    saved_tree: Option<PathBuf>,
+    source: Option<PathBuf>,
+    anchor: usize,
+    #[cfg(target_os = "macos")]
+    menu: crate::mac::MenuBar,
+}
+
+impl App {
+    pub fn new(ctx: &Context, path: Option<PathBuf>) -> Self {
+        crate::chrome::setup(ctx);
+        let image = image::load_from_memory(include_bytes!("../assets/SeaView.png"))
+            .unwrap()
+            .thumbnail(128, 128)
+            .to_rgba8();
+        let logo = ctx.load_texture(
+            "SeaView",
+            ColorImage::from_rgba_unmultiplied([128, 128], &image),
+            TextureOptions::LINEAR,
+        );
+        let (a, _) = formats::parse(include_str!("../examples/example.nxs")).unwrap();
+        let mut app = Self {
+            sites: a.sites(),
+            a,
+            row: 0,
+            col: 9,
+            selection: vec![0],
+            range: None,
+            name: "example.nxs".into(),
+            dirty: false,
+            tab: Tab::Alignment,
+            colors: Colors::Residue,
+            side: true,
+            zoom: 1.,
+            scroll: Vec2::ZERO,
+            reveal: true,
+            query: String::new(),
+            focus_search: false,
+            status: "Example alignment".into(),
+            error: false,
+            overwrite: false,
+            tree: None,
+            standalone: false,
+            scaled: true,
+            tree_zoom: 1.,
+            tree_dirty: false,
+            pair: [0, 1],
+            word: 5,
+            dot_cache: None,
+            logo,
+            next: None,
+            undo: vec![],
+            redo: vec![],
+            job: None,
+            dialog: None,
+            draft_name: String::new(),
+            draft_note: String::new(),
+            draft_data: String::new(),
+            allow_close: false,
+            saved: None,
+            saved_tree: None,
+            source: None,
+            anchor: 0,
+            #[cfg(target_os = "macos")]
+            menu: crate::mac::MenuBar::new(ctx),
+        };
+        if let Some(p) = path
+            && let Err(e) = app.load(&p)
+        {
+            app.message(e, true);
+        }
+        app
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+    pub fn message(&mut self, s: impl Into<String>, error: bool) {
+        self.status = s.into();
+        self.error = error;
+    }
+    fn confirm(&self) -> bool {
+        if !self.dirty && !self.tree_dirty && !self.busy() {
+            return true;
+        }
+        rfd::MessageDialog::new()
+            .set_title("Leave this document?")
+            .set_description("Unsaved changes and pending results will be discarded.")
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show()
+            == rfd::MessageDialogResult::Ok
+    }
+    fn load(&mut self, path: &Path) -> Result<()> {
+        let doc = formats::open(path)?;
+        if !self.confirm() {
+            return Ok(());
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match doc {
+            formats::Document::Tree(t) => {
+                self.tree = Some(t);
+                self.name = name;
+                self.standalone = true;
+                self.tab = Tab::Tree;
+                self.tree_dirty = false;
+                self.dirty = false;
+                self.undo.clear();
+                self.redo.clear();
+                self.job = None;
+                self.message("Newick tree", false);
+            }
+            formats::Document::Alignment(a, f) => {
+                self.document(a, name);
+                self.message(format!("{f:?} alignment"), false);
+            }
+        }
+        self.source = Some(path.to_owned());
+        self.saved = None;
+        self.saved_tree = None;
+        Ok(())
+    }
+    fn document(&mut self, a: Alignment, name: String) {
+        self.a = a;
+        self.name = name;
+        self.source = None;
+        self.saved = None;
+        self.anchor = 0;
+        self.row = 0;
+        self.col = 0;
+        self.selection = vec![0];
+        self.scroll = Vec2::ZERO;
+        self.undo.clear();
+        self.redo.clear();
+        self.query.clear();
+        self.job = None;
+        self.overwrite = false;
+        self.standalone = false;
+        self.refresh(false);
+    }
+    fn refresh(&mut self, dirty: bool) {
+        self.sites = self.a.sites();
+        self.row = self.row.min(self.a.rows.len() - 1);
+        self.col = self.col.min(self.sites.len() - 1);
+        self.selection.retain(|&r| r < self.a.rows.len());
+        if !self.selection.contains(&self.row) {
+            self.selection = vec![self.row];
+        }
+        self.reveal = true;
+        self.dirty = dirty;
+        self.anchor = self.row;
+        self.range = None;
+        self.tree = None;
+        self.saved_tree = None;
+        self.tree_dirty = false;
+        self.tab = Tab::Alignment;
+        self.dot_cache = None;
+        self.pair = [0, 1.min(self.a.rows.len() - 1)];
+    }
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            a: self.a.clone(),
+            row: self.row,
+            col: self.col,
+            selection: self.selection.clone(),
+            dirty: self.dirty,
+        }
+    }
+    fn discard_tree(&self) -> bool {
+        if !self.tree_dirty {
+            return true;
+        }
+        rfd::MessageDialog::new()
+            .set_title("Discard tree edits?")
+            .set_description(
+                "Editing the alignment clears its tree. Save the tree first to keep your edits.",
+            )
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show()
+            == rfd::MessageDialogResult::Ok
+    }
+    fn change(&mut self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        if !self.discard_tree() {
+            return Err("Edit canceled".into());
+        }
+        let prev = self.snapshot();
+        if let Err(e) = edit(self) {
+            self.a = prev.a;
+            self.row = prev.row;
+            self.col = prev.col;
+            self.selection = prev.selection;
+            return Err(e);
+        }
+        if self.a == prev.a {
+            self.col = self.col.min(self.sites.len() - 1);
+            self.reveal = true;
+            return Ok(());
+        }
+        self.undo.push(prev);
+        let bytes = self
+            .a
+            .rows
+            .iter()
+            .map(|r| r.seq.len() + r.name.len() + r.note.len() + 100)
+            .sum::<usize>();
+        let limit = (128_000_000 / bytes.max(1)).clamp(1, 80);
+        self.undo.drain(..self.undo.len().saturating_sub(limit));
+        self.redo.clear();
+        self.refresh(true);
+        self.message("Edited", false);
+        Ok(())
+    }
+    fn restore(&mut self, s: Snapshot) {
+        self.a = s.a;
+        self.row = s.row;
+        self.col = s.col;
+        self.selection = s.selection;
+        self.refresh(s.dirty);
+    }
+    fn history(&mut self, undo: bool) {
+        if !(if undo {
+            self.can_undo()
+        } else {
+            self.can_redo()
+        }) || !self.discard_tree()
+        {
+            return;
+        }
+        let prev = if undo {
+            self.undo.pop()
+        } else {
+            self.redo.pop()
+        };
+        if let Some(s) = prev {
+            let current = self.snapshot();
+            if undo {
+                self.redo.push(current)
+            } else {
+                self.undo.push(current)
+            }
+            self.restore(s);
+            self.message(if undo { "Undo" } else { "Redo" }, false);
+        }
+    }
+    pub fn select(&mut self, i: usize, mods: Modifiers) {
+        if !mods.shift {
+            self.anchor = i;
+        }
+        if mods.shift {
+            self.selection = (i.min(self.anchor)..=i.max(self.anchor)).collect();
+        } else if mods.command {
+            if self.selection.contains(&i) && self.selection.len() > 1 {
+                self.selection.retain(|&x| x != i);
+                self.row = self.selection[0];
+                return;
+            }
+            if !self.selection.contains(&i) {
+                self.selection.push(i);
+            }
+        } else {
+            self.selection = vec![i]
+        }
+        self.row = i;
+    }
+    fn subset(&self) -> Alignment {
+        let mut rows: Vec<Row> = self
+            .selection
+            .iter()
+            .map(|&i| self.a.rows[i].clone())
+            .collect();
+        if let Some((lo, hi)) = self.range {
+            for row in &mut rows {
+                row.seq.resize(hi + 1, b'-');
+                row.seq.drain(..lo);
+            }
+        }
+        Alignment {
+            rows,
+            protein: self.a.protein,
+        }
+    }
+    pub fn search(&mut self) {
+        let q = self.query.trim().to_ascii_uppercase();
+        if q.is_empty() {
+            return;
+        }
+        if let Some(n) = q
+            .strip_prefix('#')
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=self.sites.len()).contains(n))
+        {
+            self.col = n - 1;
+            self.reveal = true;
+            self.message(format!("Site {n}"), false);
+            return;
+        }
+        let len = self.a.rows.len();
+        for off in 0..=len {
+            let i = (self.row + off) % len;
+            let r = &self.a.rows[i];
+            let start = if off == 0 {
+                (self.col + 1).min(r.seq.len())
+            } else {
+                0
+            };
+            let found = r.text()[start..]
+                .to_ascii_uppercase()
+                .find(&q)
+                .map(|x| x + start)
+                .or_else(|| (off > 0 && r.name.to_ascii_uppercase().contains(&q)).then_some(0));
+            if let Some(j) = found {
+                self.select(i, Modifiers::NONE);
+                self.col = j;
+                self.reveal = true;
+                self.message(format!("Match at site {}", j + 1), false);
+                return;
+            }
+        }
+        self.message("No matches", true);
+    }
+    fn save(&mut self, subset: bool, choose: bool) -> Result<()> {
+        let tree = self.tab == Tab::Tree;
+        let previous = if tree { &self.saved_tree } else { &self.saved };
+        let path = if !choose && let Some(path) = previous {
+            path.clone()
+        } else {
+            let stem = Path::new(&self.name)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let ext = if tree {
+                "nwk"
+            } else if subset
+                && self
+                    .selection
+                    .iter()
+                    .all(|&i| !self.a.rows[i].name.contains(char::is_whitespace))
+            {
+                "fasta"
+            } else {
+                "nxs"
+            };
+            let filename = format!(
+                "{stem}-{}.{ext}",
+                if subset { "selection" } else { "export" }
+            );
+            let mut dialog = rfd::FileDialog::new().set_file_name(filename);
+            if let Some(dir) = self.source.as_ref().and_then(|p| p.parent()) {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog = if tree {
+                dialog.add_filter("Newick", &["nwk", "tre", "newick"])
+            } else {
+                dialog.add_filter(
+                    "Alignment — choose format by extension",
+                    &["nxs", "nex", "fasta", "fa", "phy", "aln", "mase", "msf"],
+                )
+            };
+            let Some(path) = dialog.save_file() else {
+                return Ok(());
+            };
+            let original = self.source.as_ref().is_some_and(|src| {
+                path.exists() && src.canonicalize().ok() == path.canonicalize().ok()
+            });
+            if original {
+                let warning = "Exports omit unsupported metadata, extra blocks and compression. Save a separate copy to preserve the original.";
+                let answer = rfd::MessageDialog::new()
+                    .set_title("Replace original?")
+                    .set_description(warning)
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if answer != rfd::MessageDialogResult::Ok {
+                    return Ok(());
+                }
+            }
+            path
+        };
+        let text = if tree {
+            self.tree.as_ref().ok_or("No tree")?.newick()
+        } else {
+            let fmt = Format::by_ext(path.extension().and_then(|s| s.to_str()).unwrap_or(""))?;
+            let selected;
+            let data = if subset {
+                selected = self.subset();
+                &selected
+            } else {
+                &self.a
+            };
+            if matches!(fmt, Format::Msf | Format::Clustal | Format::Phylip)
+                && data.rows.iter().any(|r| !r.note.is_empty())
+                && rfd::MessageDialog::new()
+                    .set_title("Export without notes?")
+                    .set_description(
+                        "This format cannot carry sequence notes. Choose NEXUS to keep them.",
+                    )
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show()
+                    != rfd::MessageDialogResult::Ok
+            {
+                return Ok(());
+            }
+            formats::encode(data, fmt)?
+        };
+        write_file(&path, &text)?;
+        if tree {
+            self.saved_tree = Some(path.clone());
+            self.tree_dirty = false;
+        } else if !subset {
+            self.saved = Some(path.clone());
+            self.name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.dirty = false;
+            for s in self.undo.iter_mut().chain(&mut self.redo) {
+                s.dirty = true;
+            }
+        }
+        self.message(
+            format!(
+                "Saved {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            false,
+        );
+        Ok(())
+    }
+    fn start(&mut self, ctx: &Context, tool: Option<Tool>) {
+        let a = self.a.clone();
+        let (tx, rx) = mpsc::channel();
+        self.job = Some(rx);
+        let ctx = ctx.clone();
+        self.message(
+            if let Some(t) = tool {
+                format!("Running {}…", t.name())
+            } else {
+                "Building neighbor-joining tree…".into()
+            },
+            false,
+        );
+        std::thread::spawn(move || {
+            let result = if let Some(tool) = tool {
+                align::run(a, tool).map(Output::Alignment)
+            } else {
+                tree::join(&a).map(Output::Tree)
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+    fn poll(&mut self, ctx: &Context) {
+        let Some(job) = &self.job else { return };
+        let result = match job.try_recv() {
+            Ok(out) => out,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Worker stopped".into()),
+            Err(_) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+        };
+        self.job = None;
+        match result {
+            Ok(Output::Tree(t)) => {
+                self.tree = Some(t);
+                self.tab = Tab::Tree;
+                self.message("Neighbor joining  ·  p-distance", false);
+            }
+            Ok(Output::Alignment(a)) => {
+                if let Err(e) = self.change(|s| {
+                    s.a = a;
+                    Ok(())
+                }) {
+                    self.message(e, true)
+                } else {
+                    self.message("Alignment complete", false);
+                }
+            }
+            Err(e) => self.message(e, true),
+        }
+    }
+    fn act(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        use Action::*;
+        if self.busy() && !matches!(action, Quit) {
+            return Ok(());
+        }
+        if self.standalone
+            && !matches!(
+                action,
+                Quit | Save | SaveAs | Open | NewDocument | Example | Help | Flip
+            )
+        {
+            return Ok(());
+        }
+        match action {
+            Quit => {
+                if self.confirm() {
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+            Help => self.dialog = Some(Dialog::Help),
+            NewDocument => {
+                self.error = false;
+                self.draft_data.clear();
+                self.dialog = Some(Dialog::Document);
+            }
+            Open => {
+                let mut dialog = rfd::FileDialog::new().set_title("Open an alignment or tree");
+                if let Some(dir) = self.source.as_ref().and_then(|p| p.parent()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(p) = dialog.pick_file() {
+                    self.load(&p)?;
+                }
+            }
+            Example => {
+                if self.confirm() {
+                    self.document(
+                        formats::parse(include_str!("../examples/example.nxs"))?.0,
+                        "example.nxs".into(),
+                    );
+                    self.message("Example alignment", false);
+                }
+            }
+            Save | SaveAs => self.save(false, matches!(action, SaveAs))?,
+            ExportSelection => self.save(true, true)?,
+            View(Tab::Tree) if self.tree.is_none() => self.start(ctx, None),
+            View(t) => {
+                self.tab = t;
+                self.message(
+                    match t {
+                        Tab::Alignment => "Alignment",
+                        Tab::Tree => "Neighbor joining  ·  p-distance",
+                        Tab::Dot => "Exact matches",
+                    },
+                    false,
+                );
+                if t == Tab::Dot && self.selection.len() >= 2 {
+                    self.pair = [self.selection[0], self.selection[1]];
+                }
+            }
+            Flip => {
+                if let Some(n) = &mut self.tree {
+                    n.flip(&[]);
+                    self.tree_dirty = true;
+                }
+            }
+            _ if self.tab != Tab::Alignment => (),
+            Undo | Redo => self.history(matches!(action, Undo)),
+            Find => self.focus_search = true,
+            Copy => {
+                ctx.copy_text(formats::encode(&self.subset(), Format::Fasta)?);
+                self.message("Copied FASTA", false);
+            }
+            Add | Rename => {
+                self.error = false;
+                let r = &self.a.rows[self.row];
+                if matches!(action, Add) {
+                    self.draft_name.clear();
+                    self.draft_note.clear();
+                    self.draft_data.clear();
+                    self.dialog = Some(Dialog::New);
+                } else {
+                    self.draft_name = r.name.clone();
+                    self.draft_note = r.note.clone();
+                    self.draft_data = r.text().into();
+                    self.dialog = Some(Dialog::Edit);
+                }
+            }
+            Align(t) => self.start(ctx, Some(t)),
+            _ => self.change(|s| {
+                let i = s.row;
+                let j = s.col;
+                match action {
+                    Gap => {
+                        s.a.insert_gap(&s.selection, j);
+                        s.col += 1;
+                    }
+                    Back => {
+                        s.a.backspace(&s.selection, j)?;
+                        s.col -= 1;
+                    }
+                    Replace(b) => {
+                        for &i in &s.selection {
+                            let row = &mut s.a.rows[i];
+                            if row.seq.len() <= j {
+                                row.seq.resize(j + 1, b'-');
+                            }
+                            row.seq[j] = b;
+                        }
+                        s.col += 1;
+                    }
+                    Trim => s.a.strip_empty()?,
+                    ToggleKind => s.a.protein = !s.a.protein,
+                    DeleteRange => {
+                        let (lo, hi) = s.range.ok_or("Drag across the ruler to mark sites")?;
+                        if hi - lo + 1 == s.sites.len() {
+                            return Err("Keep at least one column".into());
+                        }
+                        for row in &mut s.a.rows {
+                            if row.seq.len() > lo {
+                                row.seq.drain(lo..(hi + 1).min(row.seq.len()));
+                                if row.seq.is_empty() {
+                                    row.seq.push(b'-');
+                                }
+                            }
+                        }
+                        s.col = lo;
+                    }
+                    Translate => {
+                        s.a = s.a.translated(0)?;
+                        s.col /= 3;
+                    }
+                    Up | Down => {
+                        let to = if matches!(action, Up) {
+                            i.saturating_sub(1)
+                        } else {
+                            (i + 1).min(s.a.rows.len() - 1)
+                        };
+                        s.a.rows.swap(i, to);
+                        s.row = to;
+                        s.selection = vec![to];
+                    }
+                    Delete => {
+                        if s.selection.len() == s.a.rows.len() {
+                            return Err("Keep at least one sequence".into());
+                        }
+                        s.selection.sort_unstable();
+                        for &idx in s.selection.iter().rev() {
+                            s.a.rows.remove(idx);
+                        }
+                        s.selection.clear();
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            })?,
+        }
+        Ok(())
+    }
+    fn keyboard(&mut self, ctx: &Context) {
+        use Action::*;
+        if self.dialog.is_some() || self.busy() || Popup::is_any_open(ctx) {
+            return;
+        }
+        let typing = ctx.wants_keyboard_input();
+        let events = ctx.input(|i| i.events.clone());
+        for event in events {
+            match event {
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: m,
+                    ..
+                } if m.command && !cfg!(target_os = "macos") => {
+                    self.next = match key {
+                        Key::Q => Some(Quit),
+                        Key::O => Some(Open),
+                        Key::N => Some(NewDocument),
+                        Key::S => Some(if m.shift { SaveAs } else { Save }),
+                        Key::F => Some(Find),
+                        Key::Z if !typing => Some(if m.shift { Redo } else { Undo }),
+                        _ => self.next,
+                    };
+                }
+                Event::Copy if !typing => self.next = Some(Copy),
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: m,
+                    ..
+                } if !typing && !m.command && self.tab == Tab::Alignment => {
+                    let (r, c) = (self.row, self.col);
+                    match key {
+                        Key::ArrowLeft => self.col = c.saturating_sub(1),
+                        Key::ArrowRight => self.col = (c + 1).min(self.sites.len() - 1),
+                        Key::ArrowUp => self.select(r.saturating_sub(1), m),
+                        Key::ArrowDown => self.select((r + 1).min(self.a.rows.len() - 1), m),
+                        Key::Home => self.col = 0,
+                        Key::End => self.col = self.sites.len() - 1,
+                        Key::Space | Key::Minus => self.next = Some(Gap),
+                        Key::Backspace | Key::Delete => self.next = Some(Back),
+                        Key::Escape => {
+                            self.overwrite = false;
+                            self.range = None;
+                            self.selection = vec![self.row];
+                        }
+                        _ => continue,
+                    }
+                    self.reveal = true;
+                }
+                Event::Text(t) if !typing && self.overwrite && t.len() == 1 => {
+                    let b = t.as_bytes()[0].to_ascii_uppercase();
+                    if b.is_ascii_uppercase() || b == b'*' || b == b'?' {
+                        self.next = Some(Replace(b));
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    fn modal(&mut self, ctx: &Context) {
+        let Some(d) = &self.dialog else { return };
+        let new = matches!(d, Dialog::New);
+        let document = matches!(d, Dialog::Document);
+        let mut apply = false;
+        let mut close = false;
+        let frame = Frame::popup(&ctx.style())
+            .inner_margin(20.)
+            .corner_radius(14.);
+        let response = Modal::new("editor".into()).frame(frame).show(ctx, |ui| {
+            ui.set_width(440.);
+            ui.spacing_mut().item_spacing.y = 10.;
+            if matches!(d, Dialog::Help) {
+                ui.heading("SeaView  ·  Quick reference");
+                let shortcuts = [
+                    ("Click a name", "Select a row. Shift selects a range."),
+                    ("Cmd / Ctrl + click", "Toggle individual rows."),
+                    ("Drag the ruler", "Mark columns to copy, save or delete."),
+                    ("Space or –", "Insert a gap in selected rows."),
+                    ("Delete", "Remove a gap on the left."),
+                    ("Arrow keys", "Move the cursor."),
+                    ("Search", "Find a name, motif or #site."),
+                    ("Edit menu", "Enable typing to overwrite residues."),
+                    ("Tree", "Click a branch point to rotate it."),
+                    ("Save As", "Choose the format by extension."),
+                ];
+                for (key, desc) in shortcuts {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([130., 20.], Label::new(RichText::new(key).strong()));
+                        ui.label(desc);
+                    });
+                }
+                ui.label("Keep your source file. Extra NEXUS and MASE blocks are omitted.");
+                close = ui.button("Done").clicked();
+                return;
+            }
+            if document {
+                ui.heading("New alignment");
+                ui.label("Paste FASTA or another supported alignment format.");
+            } else {
+                ui.heading(if new { "Add sequence" } else { "Edit sequence" });
+                ui.label("Name");
+                ui.add(TextEdit::singleline(&mut self.draft_name).desired_width(f32::INFINITY));
+                ui.label("Notes");
+                ui.add(TextEdit::singleline(&mut self.draft_note).desired_width(f32::INFINITY));
+                ui.label("Sequence");
+            }
+            ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut self.draft_data)
+                        .desired_width(430.)
+                        .desired_rows(8)
+                        .font(TextStyle::Monospace),
+                );
+            });
+            if self.error {
+                ui.colored_label(Color32::from_rgb(220, 90, 70), &self.status);
+            }
+            ui.with_layout(
+                Layout::right_to_left(eframe::egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    let label = if document { "Create" } else { "Apply" };
+                    let button = Button::new(RichText::new(label).color(Color32::WHITE))
+                        .fill(Color32::from_rgb(16, 108, 234));
+                    apply = ui.add(button).clicked();
+                    close = ui.button("Cancel").clicked();
+                },
+            );
+        });
+        if apply && document {
+            match formats::parse(&self.draft_data) {
+                Ok((a, _)) if self.confirm() => {
+                    self.document(a, "Untitled".into());
+                    self.dirty = true;
+                    self.message("New alignment", false);
+                    close = true;
+                }
+                Err(e) => self.message(e, true),
+                _ => (),
+            }
+        } else if apply {
+            let result = self.change(|s| {
+                let mut r = Row::new(&s.draft_name);
+                r.note = s.draft_note.trim().into();
+                r.push(&s.draft_data)?;
+                if r.name.is_empty() || r.seq.is_empty() {
+                    return Err("Enter a name and sequence".into());
+                }
+                if s.a
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .any(|(i, x)| (new || i != s.row) && x.name == r.name)
+                {
+                    return Err("Choose a unique name".into());
+                }
+                if new {
+                    s.row = s.a.rows.len();
+                    s.a.rows.push(r);
+                } else {
+                    s.a.rows[s.row] = r;
+                }
+                s.selection = vec![s.row];
+                Ok(())
+            });
+            match result {
+                Ok(()) => close = true,
+                Err(e) => self.message(e, true),
+            }
+        }
+        if close || response.should_close() {
+            self.dialog = None;
+        }
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.confirm() {
+                self.allow_close = true;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
+        self.poll(ctx);
+        #[cfg(target_os = "macos")]
+        let menu_action = self.menu.action();
+        if self.dialog.is_none() {
+            if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+                && let Err(e) = self.load(&p)
+            {
+                self.message(e, true);
+            }
+            self.keyboard(ctx);
+            #[cfg(target_os = "macos")]
+            if let Some(a) = menu_action
+                && !(ctx.wants_keyboard_input() && matches!(a, Action::Undo | Action::Redo))
+            {
+                self.next = Some(a);
+            }
+        }
+        crate::chrome::show(ctx, self);
+        if let Some(action) = self.next.take() {
+            if let Err(e) = self.act(ctx, action) {
+                self.message(e, true);
+            }
+            ctx.request_repaint();
+        }
+        self.modal(ctx);
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn undo_redo_reject_invalid_and_preserve_tree() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let original = app.a.clone();
+        app.select(2, Modifiers::SHIFT);
+        app.select(3, Modifiers::SHIFT);
+        assert_eq!(app.selection, vec![0, 1, 2, 3]);
+        app.act(&ctx, Action::Gap).unwrap();
+        assert!(app.dirty);
+        let after = app.a.clone();
+        assert_ne!(after, original);
+        app.act(&ctx, Action::Undo).unwrap();
+        assert_eq!(app.a, original);
+        assert!(!app.dirty);
+        app.act(&ctx, Action::Redo).unwrap();
+        assert_eq!(app.a, after);
+        app.tree = Some(tree::parse("(A,B);").unwrap());
+        app.col = 0;
+        assert!(app.act(&ctx, Action::Back).is_err());
+        assert!(app.tree.is_some());
+        assert_eq!(app.a, after);
+    }
+    #[test]
+    fn range_export_and_delete_are_undoable() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let a = formats::parse(">one\nACAAGTT\n>two\nACCCA").unwrap().0;
+        app.document(a.clone(), "range".into());
+        app.select(1, Modifiers::SHIFT);
+        app.range = Some((3, 5));
+        let subset = app.subset();
+        assert_eq!(subset.rows[0].text(), "AGT");
+        assert_eq!(subset.rows[1].text(), "CA-");
+        app.act(&ctx, Action::DeleteRange).unwrap();
+        assert_eq!(app.a.rows[0].text(), "ACAT");
+        assert_eq!(app.a.rows[1].text(), "ACC");
+        app.act(&ctx, Action::Undo).unwrap();
+        assert_eq!(app.a, a);
+        app.select(0, Modifiers::NONE);
+        app.col = 6;
+        app.act(&ctx, Action::Replace(b'T')).unwrap();
+        assert_eq!(app.col, 6);
+    }
+    #[test]
+    fn invalid_load_does_not_replace_document() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("misleading.nwk");
+        std::fs::write(&path, ">one\nACT\n>two\nAGT").unwrap();
+        app.load(&path).unwrap();
+        assert_eq!(app.a.rows.len(), 2);
+        app.query = "#3".into();
+        app.search();
+        assert_eq!(app.col, 2);
+        app.query = "two".into();
+        app.search();
+        assert_eq!(app.row, 1);
+        std::fs::write(&path, "oops").unwrap();
+        assert!(app.load(&path).is_err());
+        assert_eq!(app.a.rows.len(), 2);
+        assert_eq!(app.row, 1);
+    }
+}

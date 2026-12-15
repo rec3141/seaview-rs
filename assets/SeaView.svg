@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="sea" x1="0" y1="0" x2=".6" y2="1">
+<stop stop-color="#3CCBDF"/><stop offset=".52" stop-color="#187FEA"/><stop offset="1" stop-color="#1348BC"/>
+</linearGradient>
+<clipPath id="mask"><rect x="90" y="90" width="844" height="844" rx="193"/></clipPath>
+</defs>
+<g clip-path="url(#mask)">
+<rect width="1024" height="1024" fill="url(#sea)"/>
+<path d="M0 775 Q240 570 512 730 T1024 620 V1024H0" fill="#133CBA" opacity=".4"/>
+<path d="M0 830 Q250 610 512 770 T1024 680 V1024H0" fill="#07288B" opacity=".24"/>
+<g fill="none" stroke-width="68" stroke-linecap="round">
+<path d="M226 378 C400 378 550 672 798 672" stroke="#78F3EF"/>
+<path d="M226 672 C420 672 580 378 798 378" stroke="white"/>
+</g>
+<g stroke="white" stroke-width="37" stroke-linecap="round" opacity=".95">
+<path d="M244 466v118M330 489v71M689 491v71M775 466v118"/>
+</g></g></svg>

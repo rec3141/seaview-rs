@@ -1,0 +1,5 @@
+/target/
+/dist/
+/upstream/seaview/
+/upstream/*.tar.gz
+.DS_Store
