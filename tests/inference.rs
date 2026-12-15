@@ -62,7 +62,9 @@ fn inference_and_support() {
 #[ignore = "requires PhyML"]
 fn phyml_ids() {
     let mut a = parse(MATRIX).unwrap().0;
-    a.rows[0].name = "One, two & three".into();
+    for (i, r) in a.rows.iter_mut().enumerate() {
+        r.name = format!("{} One, two & three: 'β' [{i}]", "taxon".repeat(200));
+    }
     let tree = infer(
         &a,
         Config {
@@ -72,7 +74,10 @@ fn phyml_ids() {
         },
     )
     .unwrap();
-    assert!(tree.tips().contains(&"One, two & three"));
+    let saved = seaview::tree::parse(&tree.newick()).unwrap();
+    for row in &a.rows {
+        assert!(saved.tips().contains(&row.name.as_str()))
+    }
     assert_eq!(tree.leaves(), 5);
 }
 

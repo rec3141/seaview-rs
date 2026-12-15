@@ -48,14 +48,21 @@ fn concatenation_and_stats() {
 #[ignore = "requires Clustal Omega"]
 fn align_regions_and_profiles() {
     use seaview::align::{Tool, region};
-    let a = parse(">a\nTAC-GTTT\n>b\nTACCGAAT\n>c\nTGCGGTTA\n>d\nTGCG-TTA")
+    let mut a = parse(">a\nTAC-GTTT\n>b\nTACCGAAT\n>c\nTGCGGTTA\n>d\nTGCG-TTA")
         .unwrap()
         .0;
-    let aligned = region(a.clone(), Tool::Clustal, &[0, 1], &[1, 2, 3, 4, 5], false).unwrap();
+    for (i, r) in a.rows.iter_mut().enumerate() {
+        r.name = format!("{} β {i}", "isolate".repeat(100));
+        r.note = format!("row {i}");
+    }
+    let aligned = region(a.clone(), Tool::Clustal, &[1, 0], &[1, 2, 3, 4, 5], false).unwrap();
     assert_eq!(aligned.rows[2], a.rows[2]);
+    assert_eq!(aligned.rows[0].name, a.rows[0].name);
     assert!(aligned.rows[0].text().ends_with("TT"));
-    let result = region(a.clone(), Tool::Clustal, &[0, 1], &[], true).unwrap();
+    let result = region(a.clone(), Tool::Clustal, &[0, 2], &[], true).unwrap();
     for (x, y) in result.rows.iter().zip(a.rows) {
+        assert_eq!(x.name, y.name);
+        assert_eq!(x.note, y.note);
         assert_eq!(x.text().replace('-', ""), y.text().replace('-', ""))
     }
 }

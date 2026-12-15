@@ -2,10 +2,12 @@ mod app;
 mod build_tree;
 mod chrome;
 mod grid;
+mod helper_apps;
 #[cfg(target_os = "macos")]
 mod mac;
 mod organize;
 mod plots;
+mod residues;
 mod settings;
 mod shortcuts;
 

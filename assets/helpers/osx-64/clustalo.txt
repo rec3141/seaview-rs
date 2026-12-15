@@ -1,0 +1,4 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/osx-64/argtable2-2.13-h9ec13f6_1005.conda#1bf47ca84114b8ce25b9886b1b765bc5c69464acec78d6c0b411357e72611fb6
+https://conda.anaconda.org/conda-forge/osx-64/libcxx-23.1.7-h88b51c2_0.conda#6c6399d61bc61263ef82a345d2672e3a03745d94d2d5dea3e3a1df2e3baae772
+https://conda.anaconda.org/bioconda/osx-64/clustalo-1.2.4-h5eaf441_10.conda#91e4a8abb0f95da4b30d7c72437efa03eaaa4b590f9697c167aca056387005a7

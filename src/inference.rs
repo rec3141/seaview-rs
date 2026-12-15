@@ -1,14 +1,13 @@
 //! Tree inference works on a private alignment copy. Only validated results enter the editor.
 use crate::{
     Alignment, Result, Row,
+    tool_ids::ToolIds,
     tree::{self, Node},
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
-    path::PathBuf,
-    process::Command,
 };
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,27 +328,22 @@ fn phyml(a: &Alignment, c: Config) -> Result<Node> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let width = a.width();
     let mut input = format!("{} {width}\n", a.rows.len());
-    let mut labels = std::collections::BTreeMap::new();
+    let mut ids = ToolIds::default();
     for (i, r) in a.rows.iter().enumerate() {
-        let id = format!("sv{i}");
-        labels.insert(id.clone(), r.name.clone());
+        let id = ids.issue(i)?;
         let seq: String = (0..width)
             .map(|j| normalize(r.at(j), a.protein) as char)
             .collect();
         writeln!(input, "{id}  {seq}").unwrap()
     }
     std::fs::write(dir.path().join("input.phy"), input).map_err(|e| e.to_string())?;
-    let binary = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
-        .map(|p| PathBuf::from(p).join("phyml"))
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| "phyml".into());
     let model = if c.ml_model.is_empty() {
         if a.protein { "LG" } else { "HKY85" }
     } else {
         c.ml_model
     };
-    let out = Command::new(binary)
+    let out = crate::helpers::Helper::Phyml
+        .command()?
         .current_dir(dir.path())
         .env("PHYMLCPUS", "1")
         .env("PHYMLMPI", "no")
@@ -388,14 +382,8 @@ fn phyml(a: &Alignment, c: Config) -> Result<Node> {
                 .collect::<String>()
         ));
     }
-    let mut root =
-        tree::parse(&std::fs::read_to_string(path.unwrap()).map_err(|e| e.to_string())?)?;
-    if root.leaves() != labels.len() || root.tips().iter().any(|&s| !labels.contains_key(s)) {
-        return Err("Unexpected PhyML taxa".into());
-    }
-    root.rename_leaves(&labels);
-    a.tree_order(&root)?;
-    Ok(root)
+    let root = tree::parse(&std::fs::read_to_string(path.unwrap()).map_err(|e| e.to_string())?)?;
+    ids.restore_tree(root, &a.rows)
 }
 
 type Split = Vec<u64>;

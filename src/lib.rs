@@ -3,8 +3,10 @@ pub mod align;
 pub mod analysis;
 pub mod consensus;
 pub mod formats;
+pub mod helpers;
 pub mod inference;
 pub mod metadata;
+mod tool_ids;
 pub mod tree;
 
 use std::io::Write;
@@ -74,15 +76,31 @@ impl Alignment {
         let protein = protein.unwrap_or_else(|| {
             let mut total = 0usize;
             let mut dna = 0;
+            let mut bases = 0;
+            let mut only_iupac = true;
             for b in rows
                 .iter()
                 .flat_map(|r| &r.seq)
                 .filter(|b| b.is_ascii_alphabetic() || **b == b'*')
             {
                 total += 1;
-                dna += usize::from(b"ACGTUN".contains(&b.to_ascii_uppercase()));
+                let b = b.to_ascii_uppercase();
+                let b = if b == b'U' { b'T' } else { b };
+                match b {
+                    b'A' => bases |= 1,
+                    b'C' => bases |= 2,
+                    b'G' => bases |= 4,
+                    b'T' => bases |= 8,
+                    b'N' => (),
+                    _ => {
+                        only_iupac &= consensus::SYMBOLS.contains(&b);
+                        continue;
+                    }
+                }
+                dna += 1;
             }
-            dna * 100 < total * 80
+            // Ambiguity-rich nucleotide files can contain few unambiguous bases.
+            dna * 100 < total * 80 && !(only_iupac && bases == 15)
         });
         Ok(Self {
             rows,

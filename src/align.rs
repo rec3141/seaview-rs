@@ -1,7 +1,7 @@
 //! Run an installed aligner in a private workspace and restore identifiers by index.
-use crate::{Alignment, Result, formats};
+use crate::{Alignment, Result, formats, tool_ids::ToolIds};
 use std::fmt::Write;
-use std::{fs, path::PathBuf, process::Command};
+use std::fs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
@@ -24,16 +24,6 @@ impl Tool {
             Self::Muscle => "muscle",
             Self::Mafft => "mafft",
         }
-    }
-    fn binary(self) -> PathBuf {
-        let name = self.name();
-        for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
-            let file = PathBuf::from(prefix).join(name);
-            if file.is_file() {
-                return file;
-            }
-        }
-        name.into()
     }
 }
 
@@ -107,13 +97,14 @@ pub fn region(
     Ok(a)
 }
 
-fn execute(mut a: Alignment, tool: Tool, profile: &[usize]) -> Result<Alignment> {
+fn execute(a: Alignment, tool: Tool, profile: &[usize]) -> Result<Alignment> {
     if a.rows.len() < 2 {
         return Err("Alignment requires at least two sequences".into());
     }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut input = String::new();
     let mut second = String::new();
+    let mut ids = ToolIds::default();
     for (i, r) in a.rows.iter().enumerate() {
         let raw = r.text().replace('-', "");
         if raw.is_empty() {
@@ -126,13 +117,14 @@ fn execute(mut a: Alignment, tool: Tool, profile: &[usize]) -> Result<Alignment>
         };
         writeln!(
             target,
-            ">sv{i}\n{}",
+            ">{}\n{}",
+            ids.issue(i)?,
             if profile.is_empty() { &raw } else { r.text() }
         )
         .unwrap();
     }
     fs::write(dir.path().join("in.fa"), input).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(tool.binary());
+    let mut cmd = crate::helpers::Helper::Aligner(tool).command()?;
     cmd.current_dir(dir.path());
     match tool {
         Tool::Clustal if !profile.is_empty() => {
@@ -170,30 +162,23 @@ fn execute(mut a: Alignment, tool: Tool, profile: &[usize]) -> Result<Alignment>
     } else {
         fs::read_to_string(dir.path().join("out.fa")).map_err(|e| e.to_string())?
     };
-    let (aligned, _) = formats::parse(&result)?;
+    restore_rows(a, ids, &result)
+}
+
+fn restore_rows(mut a: Alignment, mut ids: ToolIds, result: &str) -> Result<Alignment> {
+    let (aligned, _) = formats::parse(result)?;
     let width = aligned.width();
-    let mut seen = vec![false; a.rows.len()];
     for row in aligned.rows {
-        let idx = row
-            .name
-            .strip_prefix("sv")
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|i| *i < a.rows.len())
-            .ok_or("Unexpected sequence ID")?;
+        let idx = ids.take(&row.name)?;
         let original = &mut a.rows[idx];
-        if seen[idx]
-            || row.seq.len() != width
+        if row.seq.len() != width
             || !row
                 .text()
                 .replace('-', "")
                 .eq_ignore_ascii_case(&original.text().replace('-', ""))
         {
-            return Err(
-                "Rejected aligner output with changed residues, duplicate IDs or unequal lengths"
-                    .into(),
-            );
+            return Err("Rejected aligner output with changed residues or unequal lengths".into());
         }
-        seen[idx] = true;
         let mut bases = original.seq.iter().copied().filter(|b| *b != b'-');
         original.seq = row
             .seq
@@ -201,8 +186,40 @@ fn execute(mut a: Alignment, tool: Tool, profile: &[usize]) -> Result<Alignment>
             .map(|b| if b == b'-' { b } else { bases.next().unwrap() })
             .collect();
     }
-    if seen.contains(&false) {
-        return Err("Aligner dropped sequences".into());
-    }
+    ids.finish()?;
     Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reordered_helper_results_restore_original_rows_and_reject_bad_ids() {
+        let a = formats::parse(">SV00000001 first\naCgT\n>second\nacgt")
+            .unwrap()
+            .0;
+        let restore = |output: &str| {
+            let mut ids = ToolIds::default();
+            for i in 0..a.rows.len() {
+                ids.issue(i).unwrap();
+            }
+            restore_rows(a.clone(), ids, output)
+        };
+        let result = restore(">SV00000001\nA-CGT\n>SV00000000\nACG-T").unwrap();
+        assert_eq!(result.rows[0].text(), "aCg-T");
+        assert_eq!(result.rows[0].name, "SV00000001");
+        assert_eq!(result.rows[0].note, "first");
+        assert_eq!(result.rows[1].text(), "a-cgt");
+        for bad in [
+            "SV0000000",
+            "SV00000001",
+            "SV0000000X",
+            "SV00000002",
+            "SV+0000000",
+        ] {
+            assert!(restore(&format!(">SV00000001\nACGT\n>{bad}\nACGT")).is_err());
+        }
+        assert!(restore(">SV00000001\nACGT").is_err());
+    }
 }

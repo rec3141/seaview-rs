@@ -4,29 +4,6 @@ use crate::{
 };
 use eframe::egui::*;
 
-pub fn residue(b: u8, protein: bool, p: &Palette, colors: &[usize; 4]) -> (Color32, Color32) {
-    let index = if protein {
-        match b {
-            b'K' | b'R' => 1,
-            b'D' | b'E' => 3,
-            b'G' | b'P' => 2,
-            b'S' | b'T' | b'N' | b'Q' => 0,
-            b'A' | b'F' | b'I' | b'L' | b'M' | b'V' | b'W' => 4,
-            b'H' | b'Y' | b'C' => 5,
-            _ => 6,
-        }
-    } else {
-        match b {
-            b'A' => colors[0],
-            b'C' => colors[1],
-            b'G' => colors[2],
-            b'T' | b'U' => colors[3],
-            _ => 6,
-        }
-    };
-    swatch(index, p)
-}
-
 pub fn swatch(group: usize, p: &Palette) -> (Color32, Color32) {
     let (bg, fg, db, df) = match group {
         0 => (0xd7f3e9, 0x087957, 0x183e37, 0x6cdeb3),
@@ -455,6 +432,8 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
         pos2(area.left(), top),
         grid.left_bottom(),
     ));
+    let by_codon = a.prefs.colors == Colors::Codon && !a.a.protein;
+    let table = crate::residues::Table::new(a.a.protein || by_codon, p, &a.prefs);
     let mut selected_rect = None;
     for i in upper..lower {
         let r = &a.a.rows[i];
@@ -498,11 +477,11 @@ pub fn show(ui: &mut Ui, a: &mut App, p: &Palette) {
             let x = x0 + j as f32 * cw;
             let rect = Rect::from_min_size(pos2(x, y), vec2(cw, rh));
             let b = r.at(j);
-            let (mut bg, mut fg) = residue(b, a.a.protein, p, &a.prefs.palette);
-            if a.prefs.colors == Colors::Codon && !a.a.protein {
+            let (mut bg, mut fg) = table.get(b);
+            if by_codon {
                 let k = j - j % 3;
                 let aa = seaview::codon(&[r.at(k), r.at(k + 1), r.at(k + 2)]);
-                (bg, fg) = residue(aa, true, p, &a.prefs.palette)
+                (bg, fg) = table.get(aa)
             } else if a.prefs.colors == Colors::Hydropathy && a.a.protein {
                 let group = match b {
                     b'I' | b'V' | b'L' | b'F' | b'C' => 3,

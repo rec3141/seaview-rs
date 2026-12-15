@@ -14,8 +14,8 @@
     <key>CFBundleTypeExtensions</key><array><string>fa</string><string>fas</string><string>fasta</string><string>fna</string><string>faa</string><string>phy</string><string>aln</string><string>nxs</string><string>nexus</string><string>nex</string><string>mase</string><string>mse</string><string>msf</string><string>nwk</string><string>newick</string><string>tre</string><string>tree</string></array>
   </dict></array>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.7.0</string>
-  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>0.8.0</string>
+  <key>CFBundleVersion</key><string>8</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>

@@ -319,6 +319,7 @@ fn header(ui: &mut Ui, a: &mut App, p: &Palette) {
                 option(ui, a, "Load example", Example);
                 option(ui, a, "Settings…", Settings(Section::Appearance));
                 option(ui, a, "Keyboard & Mouse…", Settings(Section::Keyboard));
+                option(ui, a, "Helper Apps…", Helpers);
                 option(ui, a, "Shortcut reference", Help);
                 ui.menu_button("Navigation", |ui| {
                     option(ui, a, "Find", Find);
@@ -567,6 +568,7 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                         option(ui, a, "Concatenate by name…", Concatenate);
                         ui.separator();
                         option(ui, a, "Build tree…", BuildTree);
+                        option(ui, a, "Helper Apps…", Helpers);
                         option(ui, a, "Files & tools…", Settings(Section::Files));
                     });
                 });
@@ -578,12 +580,20 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                 match a.prefs.colors {
                     Colors::Codon => "By codon",
                     Colors::Hydropathy => "Hydropathy",
+                    Colors::Residue
+                        if a.prefs.scheme != crate::residues::Scheme::Modern
+                            && (!a.a.protein
+                                || a.prefs.scheme == crate::residues::Scheme::Classic) =>
+                    {
+                        a.prefs.scheme.short()
+                    }
                     Colors::Residue => "By residue",
                     Colors::Differences => "Differences",
                     Colors::Plain => "Plain text",
                 }
             };
             ComboBox::from_id_salt("color")
+                .height(460.)
                 .width(126.)
                 .selected_text(mode)
                 .show_ui(ui, |ui| {
@@ -617,6 +627,21 @@ fn tools(ui: &mut Ui, a: &mut App, p: &Palette) {
                         },
                         Reference,
                     );
+                    ui.separator();
+                    ui.weak("Residue palette");
+                    for scheme in crate::residues::Scheme::ALL {
+                        use crate::residues::Scheme;
+                        if a.a.protein && !matches!(scheme, Scheme::Modern | Scheme::Classic) {
+                            continue;
+                        }
+                        if ui
+                            .selectable_value(&mut a.prefs.scheme, scheme, scheme.label())
+                            .on_hover_text(scheme.description())
+                            .clicked()
+                        {
+                            a.prefs.colors = Colors::Residue;
+                        }
+                    }
                     ui.separator();
                     option(ui, a, "Display settings…", Settings(Section::Appearance));
                 });
@@ -738,7 +763,7 @@ fn inspector(ui: &mut Ui, a: &mut App, p: &Palette) {
                 r.left_center() + vec2(30., -4.),
                 r.right_center() - vec2(38., -4.),
             );
-            let c = crate::grid::residue(b, false, p, &a.prefs.palette).1;
+            let c = crate::residues::inspector(b, p, &a.prefs);
             ui.painter().text(
                 r.left_center(),
                 Align2::LEFT_CENTER,
@@ -805,6 +830,9 @@ pub fn show(ctx: &Context, a: &mut App) {
         .frame(frame(p.bg))
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                if crate::helper_apps::indicator(ui) {
+                    a.next = Some(Helpers)
+                }
                 if a.input.count > 0 && ui.button(format!("× {}  Cancel", a.input.count)).clicked()
                 {
                     a.input.count = 0

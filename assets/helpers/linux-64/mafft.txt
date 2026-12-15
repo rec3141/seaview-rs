@@ -1,0 +1,15 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda#66aa3729152f1bad108959d3000dd2bdb21115cf0a126a74c8b063acc8af5edd
+https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda#1dd3fffd892081df9726d7eb7e0dea6198962ba775bd88842135a4ddb4deb3c9
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda#95d27d2942f5fc6e381bfd5e3113476aa67e92a79f74c482685fb423cc114618
+https://conda.anaconda.org/conda-forge/linux-64/libiconv-1.18-h0cb94f2_3.conda#f943117edb9cd4d9c61cc972eee5a34291dc55ea7a6e9e38da104995841cbcb6
+https://conda.anaconda.org/conda-forge/linux-64/ncurses-6.6-hdb14827_1.conda#5d46557214ed184381dafe835b7c94a474a1c3b307a08a250b1ea4779b44ffb3
+https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda#c5b1574a8f1a09ef5bd949726861969e096cd6196e28bb423776156c4dc2a399
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-ng-16.2.0-h69a702a_8.conda#d45c4de71f45a5b423c642c2e3ab0aea1d60979e8c0b18c89b93fa26d69df0ea
+https://conda.anaconda.org/conda-forge/linux-64/libgettextpo-1.0-h0e23cf9_1.conda#7cd42930d463f19665c801b6354a4dd7b3b36e55b0e937f4cd7c87ae361fa49d
+https://conda.anaconda.org/conda-forge/linux-64/readline-8.3-h45f7bd0_2.conda#ccbf9d768e84148486f7145aafb4c2ded28c8ce507530b48df17a52a9167a9fb
+https://conda.anaconda.org/conda-forge/linux-64/libasprintf-1.0-h0e23cf9_1.conda#64f306a2737692737585e1891091b7d787ee731814013e746081b468d17887b1
+https://conda.anaconda.org/conda-forge/linux-64/gmp-6.3.0-hfd2156b_3.conda#f36c336efc874f346a53a9011f67e997f9faac505562cc18c13b6d399cfe61c7
+https://conda.anaconda.org/conda-forge/linux-64/mpfr-4.2.2-ha2cb11d_1.conda#0be79ef2ee536e0c5d3ddb4a52bbae9f26d08560623299f33db2f4c4a17c525a
+https://conda.anaconda.org/conda-forge/linux-64/gawk-5.4.2-h3da4d68_0.conda#7b77898f2fd22af9fa3e6aa58f5e2b29d742519f1794f3f53a418b62d1e8a13f
+https://conda.anaconda.org/conda-forge/linux-64/mafft-7.526-h4bc722e_0.conda#e307b4d817c5f1d1173896d8d54b1b11761b0fc7889bf618ff59dd6407b11d36

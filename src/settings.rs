@@ -48,6 +48,7 @@ pub struct Preferences {
     pub name_width: u16,
     pub overview: bool,
     pub palette: [usize; 4],
+    pub scheme: crate::residues::Scheme,
     pub consensus: Consensus,
     pub ignore_gaps: bool,
     pub full_header: bool,
@@ -69,6 +70,7 @@ impl Default for Preferences {
             name_width: 194,
             overview: true,
             palette: [0, 1, 2, 3],
+            scheme: Default::default(),
             consensus: Consensus::default(),
             ignore_gaps: true,
             full_header: false,
@@ -156,6 +158,7 @@ pub enum Section {
 }
 
 pub struct SettingsDialog {
+    helpers: bool,
     pub(crate) keys: crate::shortcuts::Editor,
     draft: Preferences,
     section: Section,
@@ -189,6 +192,7 @@ impl SettingsDialog {
             })
             .collect();
         Self {
+            helpers: false,
             keys: Default::default(),
             draft: prefs,
             section,
@@ -203,6 +207,10 @@ impl SettingsDialog {
     }
 
     pub fn show(&mut self, ctx: &Context) -> Option<Option<Preferences>> {
+        if self.helpers {
+            self.helpers = !crate::helper_apps::show(ctx, None);
+            return None;
+        }
         let captured =
             self.section == Section::Keyboard && self.keys.capture(ctx, &mut self.draft.keys);
         let p = palette(ctx.style().visuals.dark_mode);
@@ -232,7 +240,11 @@ impl SettingsDialog {
                 .auto_shrink([false, self.section != Section::Keyboard])
                 .max_height((ctx.screen_rect().height() - 220.).clamp(150., 350.))
                 .show(ui, |ui| {
-                    ui.set_min_height(285.);
+                    ui.set_min_height(if self.section == Section::Appearance {
+                        324.
+                    } else {
+                        285.
+                    });
                     match self.section {
                         Section::Appearance => self.appearance(ui, &p),
                         Section::Consensus => self.consensus(ui, &p),
@@ -326,7 +338,23 @@ impl SettingsDialog {
             ui.selectable_value(&mut prefs.colors, Colors::Differences, "Differences");
             ui.selectable_value(&mut prefs.colors, Colors::Plain, "Plain text");
         });
-        ui.label(RichText::new("Nucleotide colors").strong());
+        use crate::residues::{Scheme, legend};
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.spacing_mut().button_padding.x = 7.;
+            ui.label("Palette");
+            for scheme in Scheme::ALL {
+                ui.selectable_value(&mut prefs.scheme, scheme, scheme.short())
+                    .on_hover_text(scheme.description());
+            }
+        });
+        legend(ui, p, prefs, false);
+        if prefs.scheme == Scheme::Classic || self.sample.protein {
+            legend(ui, p, prefs, true);
+        }
+        if prefs.scheme != Scheme::Modern {
+            return;
+        }
         ui.horizontal(|ui| {
             for (i, label) in ["A", "C", "G", "T / U"].iter().enumerate() {
                 let color = prefs.palette[i];
@@ -415,10 +443,12 @@ impl SettingsDialog {
                     }
                 });
         });
-        ui.label(
-            RichText::new("Your preferred tool appears first in Align. Install it separately.")
-                .color(p.muted),
-        );
+        ui.horizontal(|ui| {
+            if ui.button("Helper Apps…").clicked() {
+                self.helpers = true
+            }
+            ui.weak("Install aligners and PhyML or check their status.");
+        });
         ui.checkbox(&mut prefs.scaled, "Scale trees by branch length");
         ui.add(Slider::new(&mut prefs.word, 1..=50).text("Dot plot match length"));
     }

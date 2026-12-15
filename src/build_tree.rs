@@ -2,6 +2,7 @@ use eframe::egui::*;
 use seaview::inference::{Config, Method, Model};
 #[derive(Default)]
 pub struct Options {
+    helpers: bool,
     pub cfg: Config,
     pub rows: bool,
     pub sites: bool,
@@ -14,6 +15,10 @@ impl Options {
         selected: usize,
         marked: usize,
     ) -> Option<bool> {
+        if self.helpers {
+            self.helpers = !crate::helper_apps::show(ctx, Some(seaview::helpers::Helper::Phyml));
+            return None;
+        }
         let mut run = None;
         let modal = Modal::new("inference".into())
             .frame(
@@ -85,7 +90,12 @@ impl Options {
                         ui.selectable_value(&mut c.ml_model, m, m);
                     }
                 });
-                ui.weak("Requires an installed phyml executable. Each replicate runs separately.");
+                ui.horizontal(|ui| {
+                    if ui.button("Helper Apps…").clicked() {
+                        self.helpers = true
+                    }
+                    ui.weak("Each PhyML replicate runs separately.");
+                });
             }
         }
         ui.separator();
@@ -126,7 +136,11 @@ impl Options {
             let ok =
                 (!self.rows || selected >= 2) && (!self.rows || c.replicates == 0 || selected >= 4);
             if ui.add_enabled(ok, Button::new("Build tree")).clicked() {
-                *run = Some(true)
+                if c.method == Method::PhyML && seaview::helpers::Helper::Phyml.find().is_none() {
+                    self.helpers = true
+                } else {
+                    *run = Some(true)
+                }
             }
             if ui.button("Cancel").clicked() {
                 *run = Some(false)

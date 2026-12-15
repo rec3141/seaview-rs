@@ -38,6 +38,7 @@ pub enum Action {
     Ungap,
     CloseTab,
     Settings(Section),
+    Helpers,
     Reference,
     SelectAll,
     Duplicate,
@@ -104,6 +105,7 @@ enum Dialog {
     Organize(crate::organize::Editor),
     Append,
     Settings(Box<SettingsDialog>),
+    Helpers(Option<seaview::helpers::Helper>),
     Document,
     New,
     Edit,
@@ -779,6 +781,10 @@ impl App {
         }
         let count = std::mem::take(&mut self.input.count).max(1);
         match action {
+            Helpers => {
+                self.dialog = Some(Dialog::Helpers(None));
+                return Ok(());
+            }
             Cycle(direction) => {
                 self.input.cycle = direction;
                 return Ok(());
@@ -1132,6 +1138,9 @@ impl App {
                 )
             }
             Align(t) => {
+                if self.needs_aligner(t) {
+                    return Ok(());
+                }
                 let a = self.a.clone();
                 self.start(ctx, format!("Running {}…", t.name()), move || {
                     align::run(a, t).map(Output::Alignment)
@@ -1144,12 +1153,15 @@ impl App {
                     vec![]
                 };
                 let sites = self.marked();
-                let a = self.a.clone();
                 let t = if profile {
                     Tool::Clustal
                 } else {
                     self.prefs.aligner
                 };
+                if self.needs_aligner(t) {
+                    return Ok(());
+                }
+                let a = self.a.clone();
                 self.start(ctx, format!("Running {}…", t.name()), move || {
                     align::region(a, t, &rows, &sites, profile).map(Output::Alignment)
                 })
@@ -1280,7 +1292,21 @@ impl App {
         }
         Ok(())
     }
+    fn needs_aligner(&mut self, t: Tool) -> bool {
+        let helper = seaview::helpers::Helper::Aligner(t);
+        if helper.find().is_some() {
+            return false;
+        }
+        self.dialog = Some(Dialog::Helpers(Some(helper)));
+        true
+    }
     fn modal(&mut self, ctx: &Context) {
+        if let Some(Dialog::Helpers(requested)) = self.dialog {
+            if crate::helper_apps::show(ctx, requested) {
+                self.dialog = None
+            }
+            return;
+        }
         if matches!(self.dialog, Some(Dialog::Inference)) {
             let marked = self.range.map_or(self.mask.len(), |(lo, hi)| hi - lo + 1);
             if let Some(run) = self

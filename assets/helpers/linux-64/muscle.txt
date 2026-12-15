@@ -1,0 +1,6 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda#66aa3729152f1bad108959d3000dd2bdb21115cf0a126a74c8b063acc8af5edd
+https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda#1dd3fffd892081df9726d7eb7e0dea6198962ba775bd88842135a4ddb4deb3c9
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda#95d27d2942f5fc6e381bfd5e3113476aa67e92a79f74c482685fb423cc114618
+https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda#c5b1574a8f1a09ef5bd949726861969e096cd6196e28bb423776156c4dc2a399
+https://conda.anaconda.org/bioconda/linux-64/muscle-5.3-h9948957_3.tar.bz2#e0fb500aef23bb13fcd6b4676c0064a1e3ccc63bf68e375d10f9b1edf9042380

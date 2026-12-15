@@ -2,6 +2,9 @@
 use crate::{Alignment, Row, Site};
 use serde::{Deserialize, Serialize};
 
+/// IUPAC symbols indexed by a bit set of A, C, G and T, in that order.
+pub const SYMBOLS: &[u8; 16] = b"-ACMGRSVTWYHKDBN";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Consensus {
@@ -61,7 +64,6 @@ impl Consensus {
         }
         // Each IUPAC letter represents a four-bit set. Pool equally frequent
         // symbols before testing the threshold so input order cannot break ties.
-        const SYMBOLS: &[u8; 16] = b"-ACMGRSVTWYHKDBN";
         let mut ranked = [(0usize, 0usize); 15];
         let mut known = 0;
         for (mask, &letter) in SYMBOLS.iter().enumerate().skip(1) {

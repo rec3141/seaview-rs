@@ -1,0 +1,4 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda#16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964
+https://conda.anaconda.org/conda-forge/osx-arm64/llvm-openmp-23.1.7-ha11b98b_0.conda#dab8d391ac3e5f1fcc4ed03fa6a15a44063a578a0fc8f6c8b914a506e987239b
+https://conda.anaconda.org/bioconda/osx-arm64/muscle-5.3-h28ef24b_3.tar.bz2#7a757e427124b75663dcca5dadbb8061013c498f1da5ecda542e6528abd372fc

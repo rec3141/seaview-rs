@@ -1,0 +1,15 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda#66aa3729152f1bad108959d3000dd2bdb21115cf0a126a74c8b063acc8af5edd
+https://conda.anaconda.org/conda-forge/linux-64/mpi-1.0-openmpi.tar.bz2#54cf44ee2c122bce206f834a825af06e3b14fc4fd58c968ae9329715cc281d1e
+https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda#0b0ff174da9faea7d76cbb844cc6bc566a1bb2ab7a03d1d4d2959ea984d247c3
+https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda#1dd3fffd892081df9726d7eb7e0dea6198962ba775bd88842135a4ddb4deb3c9
+https://conda.anaconda.org/conda-forge/linux-64/zlib-1.3.2-hc0fcb76_4.conda#82cc3327a428ecee3b615b9df2e9ec3574738f2972e7ce27e1852a948bd7adae
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda#95d27d2942f5fc6e381bfd5e3113476aa67e92a79f74c482685fb423cc114618
+https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda#c5b1574a8f1a09ef5bd949726861969e096cd6196e28bb423776156c4dc2a399
+https://conda.anaconda.org/conda-forge/linux-64/libgfortran5-16.2.0-h6b99dfc_8.conda#e9a8cc72a0e8db37333c02db10a883b050d92e02b008b2902c1dcca2276048c1
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-ng-16.2.0-h69a702a_8.conda#d45c4de71f45a5b423c642c2e3ab0aea1d60979e8c0b18c89b93fa26d69df0ea
+https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-ng-16.2.0-hdf11a46_8.conda#2c525067909369b2ff89e6c84db040ecf2ec7d00c3a970d51621062aae11d03c
+https://conda.anaconda.org/conda-forge/linux-64/libgfortran-16.2.0-h69a702a_8.conda#9c0ced9f3957d7ca8da2990e8245ec3ef2284f52e8ee8390736f0a5a838c4617
+https://conda.anaconda.org/conda-forge/linux-64/libgfortran-ng-16.2.0-h69a702a_8.conda#a3fedd7335c62844a161295dd5733113f4ec9b44bf0a52e13f56309b468fd3f3
+https://conda.anaconda.org/conda-forge/linux-64/openmpi-4.1.6-hc5af2df_101.conda#f0769dd891e1735be4606ec8643951e5cbca199f774e58c7d933f70a70134ce4
+https://conda.anaconda.org/bioconda/linux-64/phyml-3.3.20260528-h34a2149_0.conda#847556660441b856665074c3713f14e25c8fb3dbe6891581b80f32fcd365d7d4

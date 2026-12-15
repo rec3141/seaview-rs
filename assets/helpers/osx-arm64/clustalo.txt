@@ -1,0 +1,3 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda#16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964
+https://conda.anaconda.org/bioconda/osx-arm64/clustalo-1.2.4-haef7865_10.conda#a7d51a72432477bcf4694bda298ffdc578d00849e21b0395703fa3bbef994cc8

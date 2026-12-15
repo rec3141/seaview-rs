@@ -1,0 +1,12 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda#16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964
+https://conda.anaconda.org/conda-forge/osx-arm64/ncurses-6.6-he64c551_1.conda#7024a48c8c0d0114ed4ab53c76bf9275d50e91ba7cea367a9aead638d3c29c68
+https://conda.anaconda.org/conda-forge/osx-arm64/libiconv-1.18-he4c29f2_3.conda#689a14968267f2f97c07112fca5636e7d756036b9aee969911267c20bd3eea1f
+https://conda.anaconda.org/conda-forge/osx-arm64/libasprintf-1.0-hae62183_1.conda#4d3c5c529f490fc5b8bd30fc589b500643cc74771f41c13be65c00c0b03817b7
+https://conda.anaconda.org/conda-forge/osx-arm64/gmp-6.3.0-hf5e55b1_3.conda#980cb1bbc3656d6f923d44297a2c4ab75f20482b8930c70537fd7f1ef2378894
+https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-hf868849_2.conda#a27eb4b71e187e72b493fb9cae4276566bbaf5a3c243a01bf51019294c010e88
+https://conda.anaconda.org/conda-forge/osx-arm64/libintl-1.0-hae62183_1.conda#50cd23514846dd057c5d3d4f38e29a7948909e51b3b53b99fe4b8a541971edb0
+https://conda.anaconda.org/conda-forge/osx-arm64/mpfr-4.2.2-h72846b0_1.conda#6a86fe9c09d708d71508c601dec53fb7a4fbfb23e6f57a590ef832afdca738c4
+https://conda.anaconda.org/conda-forge/osx-arm64/libgettextpo-1.0-hae62183_1.conda#7430a8822862a5099d17975b58687a2bcbd958d1d2c08bd62e04376fc5be5eb4
+https://conda.anaconda.org/conda-forge/osx-arm64/gawk-5.4.2-he819f11_0.conda#dc498473fd0dfedba86ed60365d3b342dd8eb5ef161236cf3f9fb89c09d4b971
+https://conda.anaconda.org/conda-forge/osx-arm64/mafft-7.526-h99b78c6_0.conda#89b847250232bae9af4fa28c6ffffc857b480dc44d9489ad7ccef25bf271c7d1

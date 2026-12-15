@@ -82,11 +82,14 @@ fn newick_and_distances() {
 #[test]
 #[ignore = "requires clustalo, mafft and muscle 5"]
 fn installed_aligners() {
-    let a = parse(
+    let mut a = parse(
         ">alpha note\nATGCTGAACCAAATTTGCT\n>beta\nATGCCAAATTTGCT\n>gamma\nATGCTGAACCAAAtttGCT",
     )
     .unwrap()
     .0;
+    for (i, r) in a.rows.iter_mut().enumerate() {
+        r.name = format!("{} strain 'β' (isolate), {i}", "same-prefix-".repeat(120));
+    }
     for tool in [Tool::Clustal, Tool::Mafft, Tool::Muscle] {
         let b = align::run(a.clone(), tool).unwrap();
         for (x, y) in a.rows.iter().zip(&b.rows) {
@@ -171,4 +174,12 @@ fn full_fasta_header_mode_roundtrips_and_does_not_change_cli_default() {
     assert!(full.rows[0].note.is_empty());
     assert_eq!(encode_with_headers(&full, fmt, true).unwrap(), raw);
     assert!(encode_with_headers(&full, Format::Phylip, true).is_err());
+}
+
+#[test]
+fn ambiguity_rich_iupac_files_can_use_nucleotide_palettes() {
+    assert!(!parse(">dna\nACGTRYSWKMBDHVN").unwrap().0.protein);
+    assert!(!parse(">rna\nacguryswkmbdhvn").unwrap().0.protein);
+    assert!(parse(">protein\nMACGTRYSWKMBDHVNPE").unwrap().0.protein);
+    assert!(parse(">peptide\nMKWV").unwrap().0.protein);
 }

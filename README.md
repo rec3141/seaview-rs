@@ -4,7 +4,7 @@ A desktop editor for multiple sequence alignments and Newick trees. This is an i
 
 ![Alignment editor with the upstream example](docs/alignment.png)
 
-[Dark appearance](docs/alignment-dark.png) · [Settings](docs/settings.png) · [Keyboard & mouse](docs/keyboard.png) · [Reference view](docs/reference.png) · [Circular tree](docs/circular.png) · [Tree analysis](docs/inference.png) · Screenshots show the Linux build.
+[Dark appearance](docs/alignment-dark.png) · [Settings](docs/settings.png) · [Keyboard & mouse](docs/keyboard.png) · [Helper apps](docs/helper-apps.png) · [Residue palettes](docs/palettes.png) · [Reference view](docs/reference.png) · [Circular tree](docs/circular.png) · [Tree analysis](docs/inference.png) · Screenshots show the Linux build.
 
 ## Run
 
@@ -24,7 +24,24 @@ On macOS, install Xcode Command Line Tools and Rust via rustup. Build a local ap
 
 The script targets macOS 12 or newer, creates `dist/SeaView.app`, verifies the ad hoc signature, runs conversion and tree smoke tests, and writes `dist/SeaView-macOS.zip`. Public distribution would need Developer ID signing and notarization. The GitHub Actions workflow runs the universal build on macOS. No hosted run is required for a local build.
 
-The Linux build needs a desktop session with OpenGL and a file portal. The CLI works without a display. Optional external tools are Clustal Omega (`clustalo`), MUSCLE 5 (`muscle`), and MAFFT (`mafft`). Maximum likelihood requires PhyML (`phyml`). The editor checks Homebrew and MacPorts binary directories and PATH. These programs are installed separately.
+The Linux build needs a desktop session with OpenGL and a file portal. The CLI works without a display.
+
+## Install helper apps
+
+Choose **SeaView > Helper Apps** on macOS, **Align > Helper Apps**, or **Settings > Files & tools > Helper Apps**. Click **Install** beside a tool or **Install all missing**. You can continue editing during installation. Return to Helper Apps to check progress, retry a failed download or hover over an installed tool to see its path. Once the tool is ready, run the desired command. No restart is needed.
+
+| Helper | Use |
+| --- | --- |
+| Clustal Omega | Alignment, including profile alignment |
+| MUSCLE 5 | Multiple sequence alignment |
+| MAFFT | Multiple sequence alignment |
+| PhyML | Maximum likelihood trees |
+
+SeaView checks existing tools in Homebrew and MacPorts locations and on PATH. **Check again** rescans them. Installations are private to your account and take effect immediately, even if you cancel changes to Settings. A verified private copy takes precedence over system copies. SeaView never changes your login shell or replaces system tools.
+
+Automatic installation supports Intel and Apple Silicon Macs and x86-64 Linux with `/usr/bin/curl`. It uses HTTPS and pinned SHA-256 checksums for [micromamba](https://github.com/mamba-org/micromamba-releases/releases/tag/2.10.0-0) and the [conda-forge](https://conda-forge.org/) and [Bioconda](https://bioconda.github.io/) packages listed in [assets/helpers](assets/helpers). The installer checks the tool version before activating it. No sequence files or taxon names are sent to the download servers. Analysis runs locally.
+
+The private copies live in `~/Library/Application Support/SeaView Rust/Helpers` on macOS or `$XDG_DATA_HOME/seaview-rs/helpers` on Linux (normally `~/.local/share/seaview-rs/helpers`). To remove all private helpers and the installer, quit SeaView and move that folder to the Trash.
 
 ## Open and edit
 
@@ -37,7 +54,7 @@ The Linux build needs a desktop session with OpenGL and a file portal. The CLI w
 - **Save As** proposes a new file. An alignment's output format follows its extension. Command-S reuses the destination after a full save in the current session. Tree and alignment destinations are separate. Save the tree before changing its source alignment.
 - **Data** manages site sets, species groups, annotation tracks and document notes. Positions count from 1. Enter ranges such as `1-6 12 20-25`, or use the variable-site and codon presets. Click **Select** next to a saved set or group to apply it. Click an annotation below the sequences to edit it.
 - **Edit > Sequences** lets you add, edit, duplicate, delete or append rows. **Edit > Transform selected rows** can reverse, complement, exchange U and T, or remove gaps from selected sequences. **View as protein** previews frames 1–3 using the standard genetic code. Partial codons at the end are omitted. Ambiguous or partly gapped codons appear as X. Return to nucleotides to edit. Saving a preview exports a separate protein file.
-- **Align** can operate on all rows, selected rows or marked intervals. For profile alignment select one profile and leave the other unselected. Clustal Omega aligns those two groups. The editor runs installed tools in temporary directories with temporary names and checks the resulting IDs, lengths and residues. It restores case, notes and row order. Each marked interval is realigned separately. Site annotations stay at relative column offsets within that interval and are clipped if it shrinks.
+- **Align** can operate on all rows, selected rows or marked intervals. For profile alignment select one profile and leave the other unselected. Clustal Omega aligns those two groups. SeaView sends all four tools short, unique ASCII identifiers such as `SV0000000A`. When results return, each identifier must match exactly one input row. This preserves full taxon names even if several share a long prefix or the tool changes row order. Alignments also retain notes and letter case. PhyML tree tips get their original labels before export. Missing, repeated or unrecognized identifiers cause the result to be rejected. Each marked interval is realigned separately. Site annotations stay at relative column offsets within that interval and are clipped if it shrinks.
 - **Align > Concatenate by name** joins exact names, pads missing rows with question marks and adds a site set for the appended columns. Matching group names are combined. Save the result separately if either file has custom metadata.
 - **Edit > Statistics** reports complete, variable and informative columns, missing data, gaps, GC percentage for nucleotides, and pairwise identity. Nucleotide comparisons count transitions and transversions. Pairs use comparable, unambiguous sites. Copy or export the table as TSV. Pairwise output is limited to 500 rows.
 - **Dot plot** compares two ungapped rows at an adjustable exact-match length, up to 25 million site pairs. Click a match to select both rows and mark the corresponding sites in the gapped alignment.
@@ -77,7 +94,7 @@ Choose a tool, then click a node to rotate, reroot at the midpoint of a branch, 
 | --- | --- |
 | Neighbor joining and BioNJ | Observed distance for either sequence type. JC69, K2P, HKY and LogDet for nucleotides. Poisson and Kimura for proteins. Undefined distances stop the analysis. |
 | Parsimony | Stepwise addition with unordered Fitch scoring. Ties follow input order. A heuristic search with at most 100 rows. |
-| PhyML | Separately installed executable, at least four rows. Select a DNA or protein model and optionally SH-like support when bootstrap is off. |
+| PhyML | Available from Helper Apps. Requires at least four rows. Select a DNA or protein model and optionally SH-like support when bootstrap is off. |
 
 Tree inference accepts 2–500 uniquely named rows. Standard bootstrap and transfer bootstrap expectation (TBE) resample columns with a seed. They require four or more rows and report percentages on internal splits. The editor checks cancellation between replicates. PhyML starts a separate process per replicate. Save or embed a tree before changing the alignment.
 
@@ -90,6 +107,20 @@ Open **SeaView > Settings** with Command-comma or choose **Settings** in the thr
 - **Files & tools** controls full FASTA headers, searching across gaps, the default format for full alignment exports, which external aligner appears first, tree scaling and dot plot match length. Open always detects the file format from its contents.
 - **Reference view** uses the selected sequence as a fixed reference. Select one row and press Command-R, or choose **Use selected row as reference** in the color menu. Matching residues in other rows appear as dots. You can search, select and export original data. Exit with Escape or Command-R to edit again.
 - **Edit** also lets you select all rows or duplicate the current row. Duplicate names use a `D_` prefix and a numeric suffix when needed.
+
+### Residue palettes
+
+Use the toolbar color menu to switch immediately, or **Settings > Appearance > Palette** to preview and save a default. Hover over a nucleotide in the preview to see which bases it represents. Palettes work independently of the IUPAC consensus option.
+
+| Palette | Colors |
+| --- | --- |
+| Modern | The default palette with customizable A, C, G and T/U colors. |
+| SeaView 5.1 | Red A, green C, yellow G, blue T/U and neutral ambiguities. Includes the original eight protein color groups. |
+| IUPAC Spectrum | A distinct hue for every nucleotide ambiguity code. |
+| IUPAC Blends | Averages the classic SeaView colors of the possible bases for each ambiguity code. |
+| IUPAC Contrast | Blue, orange, green and pink for the four bases with distinct ambiguity colors. |
+
+T and U share a color. Turn off **Colored backgrounds** for colored text adjusted to the light or dark appearance. For files without a declared type, SeaView recognizes ambiguity-rich IUPAC nucleotide sequences when all four bases occur and all letters are nucleotide codes. You can override the inferred type in **Edit**.
 
 Consensus requires 60% agreement by default. Gaps are ignored unless enabled. Absent sequence tails never count as votes. Without IUPAC, nucleotide N is excluded from the denominator. Unresolved sites use N for nucleotides or X for proteins. With IUPAC on, nucleotide symbols are combined by decreasing frequency, pooling ties until the threshold is reached. The conservation bars show the frequency of the most common non-gap symbol over all rows.
 
